@@ -58,6 +58,29 @@ export async function noLinks(root: string, fullPath: string): Promise<void> {
     }
   }
 }
+/**
+ * Runs `task` over the items with a few at a time and returns the results in the items' order.
+ * For reading only: looking at thousands of files one after another mostly waits. The first
+ * error is thrown, like in a plain loop, once the reads already under way have ended.
+ */
+export async function readMany<T, R>(items: T[], task: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const failures: { index: number; error: unknown }[] = [];
+  const worker = async () => {
+    while (next < items.length && !failures.length) {
+      const index = next++;
+      try {
+        results[index] = await task(items[index]);
+      } catch (error) {
+        failures.push({ index, error });
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(16, items.length) }, worker));
+  if (failures.length) throw failures.sort((a, b) => a.index - b.index)[0].error;
+  return results;
+}
 export async function readEntry(root: string, fullPath: string): Promise<SourceEntry> {
   const candidate = checkPath(root, fullPath);
   await noLinks(root, candidate);
@@ -137,15 +160,14 @@ export async function listDirectory(
       )
       .slice(0, MAX_NODES);
   }
-  const output: SourceEntry[] = [];
-  for (const item of items) {
+  const output = await readMany(items, async (item): Promise<SourceEntry> => {
     const p = path.join(resolved, item.name);
     try {
       const skip = systemOrPartial(item.name);
       if (skip) throw new Error(skip);
-      output.push(await readEntry(root, p));
+      return await readEntry(root, p);
     } catch (error) {
-      output.push({
+      return {
         id: fileId(p),
         name: item.name,
         path: p,
@@ -153,9 +175,9 @@ export async function listDirectory(
         size: 0,
         mtimeMs: 0,
         blocked: readableError(error),
-      });
+      };
     }
-  }
+  });
   output.sort((a, b) =>
     a.kind === b.kind ? a.name.localeCompare(b.name, 'zh-CN') : a.kind === 'folder' ? -1 : 1,
   );
@@ -218,8 +240,9 @@ export async function importSummary(
       if (lowered.has(up.toLowerCase())) return false;
     return true;
   });
-  for (const p of requested) {
-    const entry = await readEntry(root, p);
+  const read = await readMany(requested, (p) => readEntry(root, p));
+  for (const [index, p] of requested.entries()) {
+    const entry = read[index];
     if (path.resolve(p).toLowerCase() === root.toLowerCase())
       throw new Error('项目根目录已作为画布根目录，不必再次加入。');
     add(entry, null);
@@ -234,13 +257,16 @@ export async function importSummary(
       skipped++;
       continue;
     }
-    for (const name of names) {
-      if (limited) break;
-      if (systemOrPartial(name) || isInternalEntry(name)) continue;
-      try {
-        add(await readEntry(root, path.join(folder.path, name)), folder.id);
-      } catch {
-        skipped++;
+    names = names.filter((name) => !systemOrPartial(name) && !isInternalEntry(name));
+    // In portions, so a folder far beyond the project's limit is not read to its end.
+    for (let from = 0; from < names.length && !limited; from += 200) {
+      const found = await readMany(names.slice(from, from + 200), (name) =>
+        readEntry(root, path.join(folder.path, name)).catch(() => null),
+      );
+      for (const entry of found) {
+        if (limited) break;
+        if (entry) add(entry, folder.id);
+        else skipped++;
       }
     }
   }
@@ -305,7 +331,6 @@ export function validateAuthorized(project: Project, root: string): void {
 }
 export async function generatePreview(root: string, project: Project): Promise<Preview> {
   validateAuthorized(project, root);
-  const changes: Change[] = [];
   let rootIssue = '';
   try {
     await noLinks(root, root);
@@ -314,7 +339,7 @@ export async function generatePreview(root: string, project: Project): Promise<P
   } catch (error) {
     rootIssue = `项目根目录不可用：${readableError(error)}`;
   }
-  for (const node of Object.values(project.nodes)) {
+  const changes = await readMany(Object.values(project.nodes), async (node): Promise<Change> => {
     const target = checkPath(root, path.join(root, ...relativeTarget(project.nodes, node.id)));
     const source = node.source?.path ?? null;
     const same = source === target;
@@ -378,15 +403,8 @@ export async function generatePreview(root: string, project: Project): Promise<P
       }
       ancestor = path.dirname(ancestor);
     }
-    changes.push({
-      id: node.id,
-      name: node.name,
-      kind,
-      source,
-      target,
-      issues: [...new Set(issues)],
-    });
-  }
+    return { id: node.id, name: node.name, kind, source, target, issues: [...new Set(issues)] };
+  });
   const movedFolders = changes.filter(
     (c) => c.source && project.nodes[c.id].kind === 'folder' && c.kind !== 'unchanged',
   );

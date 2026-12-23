@@ -462,7 +462,9 @@ export class DiskOperations {
   // (`deep`) is reserved for the final verification, and for journals written
   // before size/mtime were recorded.
   private async assertFile(j: Journal, filename: string, m: FileMove, deep = false) {
-    await noLinks(j.root, filename);
+    // The folders above must be real; the file itself is looked at once, right below, where a
+    // link is refused because it is not a regular file.
+    await noLinks(j.root, path.dirname(filename));
     const stat = await statOrNull(filename);
     if (!stat) return false;
     const unchanged =
@@ -649,8 +651,10 @@ export class DiskOperations {
     for (const m of j.moves) {
       const found: { filename: string; stat: BigIntStats }[] = [];
       for (const filename of [m.stage, m.target, m.source]) {
-        await noLinks(j.root, filename);
+        await noLinks(j.root, path.dirname(filename));
         const stat = await statOrNull(filename);
+        if (stat?.isSymbolicLink())
+          throw new Error(`文件的位置现在是一个链接，已停止：${filename}`);
         if (stat) found.push({ filename, stat });
       }
       const at = (filename: string) => found.find((f) => f.filename === filename);

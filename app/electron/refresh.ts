@@ -3,6 +3,7 @@ import {
   importSummary,
   listDirectory,
   readEntry,
+  readMany,
   skippedKind,
   validateAuthorized,
 } from './filesystem';
@@ -33,10 +34,15 @@ export async function prepareRefresh(root: string, project: Project): Promise<Re
   const candidate = structuredClone(project),
     changes: RefreshReview['changes'] = [];
   const missing = new Set<string>();
-  for (const node of Object.values(candidate.nodes)) {
+  const planned = Object.values(candidate.nodes).filter((node) => node.source);
+  const found = await readMany(planned, (node) =>
+    readEntry(root, node.source!.path).catch((error: unknown) => ({ error })),
+  );
+  for (const [index, node] of planned.entries()) {
     if (!node.source) continue;
     try {
-      const current = await readEntry(root, node.source.path);
+      const current = found[index];
+      if ('error' in current) throw current.error;
       if (current.kind !== node.kind) throw new Error('文件类型已改变');
       // A folder's own time changes whenever something inside it does, which says nothing new.
       const edited =

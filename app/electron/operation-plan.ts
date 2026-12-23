@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
-import { checkPath, noLinks, readEntry, fileId } from './filesystem';
+import { checkPath, noLinks, readEntry, readMany, fileId } from './filesystem';
 import { relativeTarget, remapCanvasGroups } from '../src/domain/workspace';
 import type { Project, NodeMap } from '../src/domain/types';
 
@@ -227,8 +227,12 @@ export async function rebase(project: Project, original = false): Promise<Projec
         : path.join(project.rootPath, ...relativeTarget(project.nodes, n.id)),
     ]),
   );
-  for (const node of Object.values(project.nodes)) {
-    const source = await entryOrNull(project.rootPath, paths.get(node.id)!, node.kind);
+  const items = Object.values(project.nodes);
+  const sources = await readMany(items, (node) =>
+    entryOrNull(project.rootPath, paths.get(node.id)!, node.kind),
+  );
+  for (const [index, node] of items.entries()) {
+    const source = sources[index];
     if (!source) continue;
     if (node.kind === 'file' && node.source && node.source.path !== source.path)
       moved.set(node.source.path.toLowerCase(), source.path);

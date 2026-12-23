@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createProject } from '../../app/electron/filesystem';
+import { createProject, readMany } from '../../app/electron/filesystem';
 import { buildClassificationDraft } from '../../app/src/domain/drafts';
 import {
   importEntries,
@@ -57,5 +57,24 @@ describe(`a canvas with ${FILES} files`, () => {
     const draft = timed(() => buildClassificationDraft(state, null, 'type', { mergeSmall: true }));
     expect(draft.issues).toEqual([]);
     expect(draft.rows).toHaveLength(FILES);
+  });
+});
+
+describe('reading many files at once', () => {
+  it('keeps the order, limits how many run together and reports the first failure', async () => {
+    let running = 0;
+    let most = 0;
+    const task = async (n: number) => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, n % 3));
+      running--;
+      if (n === 90 || n === 91) throw new Error(`第 ${n} 项`);
+      return n * 2;
+    };
+    const list = Array.from({ length: 80 }, (_, i) => i);
+    expect(await readMany(list, task)).toEqual(list.map((n) => n * 2));
+    expect(most).toBeLessThanOrEqual(16);
+    expect(await readMany([], task)).toEqual([]);
+    await expect(readMany([1, 90, 91], task)).rejects.toThrow('第 90 项');
   });
 });
