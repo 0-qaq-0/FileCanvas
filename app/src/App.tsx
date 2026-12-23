@@ -2045,6 +2045,7 @@ export default function App() {
       {dialog === 'move' && (
         <MoveDialog
           nodes={nodes}
+          selected={selected}
           onClose={() => setDialog(null)}
           onMove={(id) => {
             try {

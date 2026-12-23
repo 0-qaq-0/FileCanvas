@@ -66,6 +66,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The runner's 1024x768 screen is smaller than the windows some suites measure.
+      - name: Use a larger screen
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - run: npm run test:desktop -- ${{ matrix.suites }}
       - name: Keep the screenshots when it fails
         if: failure()

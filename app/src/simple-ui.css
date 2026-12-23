@@ -523,6 +523,19 @@
   flex: 1;
   min-width: 0;
 }
+.move-search {
+  margin: 14px 14px 0;
+  padding: 9px 12px;
+  border: 1px solid #d9e0e4;
+  border-radius: 7px;
+}
+.move-list .project-item > .tag {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.move-list .project-item.is-idle strong {
+  opacity: 0.6;
+}
 .project-row > .tag {
   flex-shrink: 0;
 }
