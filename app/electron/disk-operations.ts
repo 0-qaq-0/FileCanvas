@@ -467,6 +467,10 @@ export class DiskOperations {
     await noLinks(j.root, path.dirname(filename));
     const stat = await statOrNull(filename);
     if (!stat) return false;
+    // Files may take each other's names (01 becomes 02, 02 becomes 03). A place still held by
+    // another file of this operation is not this one's; that file's own move checks it.
+    if (identity(stat) !== m.identity && j.moves.some((o) => o.identity === identity(stat)))
+      return false;
     const unchanged =
       stat.isFile() &&
       identity(stat) === m.identity &&
@@ -605,8 +609,8 @@ export class DiskOperations {
       else delete result[d];
     }
     for (const d of j.removedDirectories) result[d] = j.baseline[d] ?? FOLDER;
+    for (const m of j.moves) delete result[m.target];
     for (const m of j.moves) {
-      delete result[m.target];
       result[m.source] = j.baseline[m.source];
       for (const a of ancestors(j.root, m.source)) result[a] ??= j.baseline[a] ?? FOLDER;
     }
@@ -648,8 +652,11 @@ export class DiskOperations {
     const occupied: string[] = [];
     const missing: string[] = [];
     let edited = 0;
+    type Found = { filename: string; stat: BigIntStats };
+    const known = new Set(j.moves.map((m) => m.identity));
+    const located: { m: FileMove; found: Found[]; own?: Found }[] = [];
     for (const m of j.moves) {
-      const found: { filename: string; stat: BigIntStats }[] = [];
+      const found: Found[] = [];
       for (const filename of [m.stage, m.target, m.source]) {
         await noLinks(j.root, path.dirname(filename));
         const stat = await statOrNull(filename);
@@ -658,17 +665,24 @@ export class DiskOperations {
         if (stat) found.push({ filename, stat });
       }
       const at = (filename: string) => found.find((f) => f.filename === filename);
+      const target = at(m.target);
       const own =
         at(m.stage) ??
         found.find((f) => identity(f.stat) === m.identity) ??
         // Many programs save by writing a new file under the same name.
-        (at(m.target)?.stat.isFile() ? at(m.target) : undefined);
+        (target?.stat.isFile() && !known.has(identity(target.stat)) ? target : undefined);
+      located.push({ m, found, own });
+    }
+    // Files that took each other's names stand in each other's original places. They all leave
+    // before any is put back, so only a file from outside this operation is in the way.
+    const claimed = new Set(located.flatMap(({ own }) => (own ? [identity(own.stat)] : [])));
+    for (const { m, found, own } of located) {
       if (!own) {
         missing.push(m.target);
         continue;
       }
       // Already back where it came from; whatever is at the target now is not this file.
-      const others = found.filter((f) => identity(f.stat) !== identity(own.stat));
+      const others = found.filter((f) => !claimed.has(identity(f.stat)));
       if (own.filename === m.source && others.length) continue;
       if (others.length) {
         occupied.push(...others.map((f) => f.filename));

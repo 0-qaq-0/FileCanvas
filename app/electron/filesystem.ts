@@ -339,6 +339,17 @@ export async function generatePreview(root: string, project: Project): Promise<P
   } catch (error) {
     rootIssue = `项目根目录不可用：${readableError(error)}`;
   }
+  // Places that become free because the file there moves away in the same plan.
+  const vacated = new Set(
+    Object.values(project.nodes)
+      .filter(
+        (n) =>
+          n.kind === 'file' &&
+          n.source &&
+          n.source.path !== path.join(root, ...relativeTarget(project.nodes, n.id)),
+      )
+      .map((n) => n.source!.path.toLowerCase()),
+  );
   const changes = await readMany(Object.values(project.nodes), async (node): Promise<Change> => {
     const target = checkPath(root, path.join(root, ...relativeTarget(project.nodes, node.id)));
     const source = node.source?.path ?? null;
@@ -379,9 +390,13 @@ export async function generatePreview(root: string, project: Project): Promise<P
     if (!same) {
       try {
         await fs.lstat(target);
-        // Case-only rename is still shown, but is not a collision with itself.
-        if (!source || source.toLowerCase() !== target.toLowerCase())
-          issues.push('目标已存在：请先处理同名文件，再执行移动。');
+        // Case-only rename is still shown, but is not a collision with itself. Files may also
+        // take each other's names, such as when renumbering.
+        const free = source
+          ? source.toLowerCase() === target.toLowerCase() ||
+            (node.kind === 'file' && vacated.has(target.toLowerCase()))
+          : false;
+        if (!free) issues.push('目标已存在：请先处理同名文件，再执行移动。');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
           issues.push(`目标检查失败：${readableError(error)}`);
