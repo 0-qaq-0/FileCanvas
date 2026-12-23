@@ -200,6 +200,22 @@ export async function originalProject(project: Project): Promise<Project> {
   }
   return before;
 }
+// The entry as it is on disk, or null when it is gone (or now something else entirely).
+async function entryOrNull(root: string, filename: string, kind: 'file' | 'folder') {
+  try {
+    const entry = await readEntry(root, filename);
+    return entry.kind === kind ? entry : null;
+  } catch (e) {
+    if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return null;
+    throw e;
+  }
+}
+/**
+ * The project with every item at its real place on disk. Items deleted meanwhile are left out:
+ * the files an operation moves are verified separately, so this only concerns the others, and one
+ * of those disappearing must not turn a finished operation into a failed one. What is inside a
+ * missing folder is missing too, so no item is left without its parent.
+ */
 export async function rebase(project: Project, original = false): Promise<Project> {
   const nodes: NodeMap = {};
   const moved = new Map<string, string>();
@@ -212,7 +228,8 @@ export async function rebase(project: Project, original = false): Promise<Projec
     ]),
   );
   for (const node of Object.values(project.nodes)) {
-    const source = await readEntry(project.rootPath, paths.get(node.id)!);
+    const source = await entryOrNull(project.rootPath, paths.get(node.id)!, node.kind);
+    if (!source) continue;
     if (node.kind === 'file' && node.source && node.source.path !== source.path)
       moved.set(node.source.path.toLowerCase(), source.path);
     const id = fileId(source.path);

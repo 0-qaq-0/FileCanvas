@@ -208,7 +208,11 @@ export interface FileCanvasApi {
     project: Project,
     planId: string,
   ): Promise<ApiResult<{ project: Project; moved: number; message: string }>>;
-  undoDisk(projectId: string, current?: Project): Promise<ApiResult<Project>>;
+  // `notice` names files that were edited or gone when the operation was restored.
+  undoDisk(
+    projectId: string,
+    current?: Project,
+  ): Promise<ApiResult<{ project: Project; notice: string | null }>>;
   diskUndoAvailable(projectId: string): Promise<ApiResult<boolean>>;
   operationStatus(projectId: string): Promise<ApiResult<OperationStatus | null>>;
   prepareRefresh(project: Project): Promise<ApiResult<RefreshReview>>;

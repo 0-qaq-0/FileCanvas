@@ -1133,7 +1133,7 @@ export default function App() {
   function revertDisk() {
     void run(async () => {
       const currentProject = current.current!.project;
-      const project = unwrap(
+      const { project, notice } = unwrap(
         await window.fileCanvas.undoDisk(operation?.projectId ?? currentProject.id, currentProject),
       );
       replace(workspace(project));
@@ -1142,8 +1142,9 @@ export default function App() {
       setExternalChanges(0);
       setHighlighted(null);
       setDialog(null);
-      notify('已撤销上次磁盘整理，文件恢复到原位置。');
-    });
+      notify(notice ?? '已撤销上次磁盘整理，文件恢复到原位置。');
+      // Files left out of the restore, or added since, are offered through the usual check.
+    }).then(lookForExternalChanges);
   }
   function checkPlan() {
     void run(async () => {

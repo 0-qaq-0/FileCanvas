@@ -507,7 +507,7 @@ app.whenReady().then(async () => {
       await storage.save(project);
       await disk.acknowledge(root(), projectId);
       ai.invalidate(root());
-      return project;
+      return { project, notice: await disk.restoreNotice(root(), projectId) };
     }),
   );
   handle('fc:open-demo', async (columns?: number) => {
