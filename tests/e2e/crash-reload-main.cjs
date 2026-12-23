@@ -34,7 +34,9 @@ app.whenReady().then(async () => {
     const reloaded = loaded(contents);
     contents.reload();
     await reloaded;
-    while (!(report.before = await statusbar(contents)).includes('20 个文件')) await sleep(100);
+    // Settled means saved too: "正在保存…" passes by itself and would not come back after the crash.
+    const settled = (text) => text.includes('20 个文件') && text.includes('已保存');
+    while (!settled((report.before = await statusbar(contents)))) await sleep(100);
     const back = loaded(contents);
     contents.once('render-process-gone', () => (report.crashed = true));
     contents.forcefullyCrashRenderer();
