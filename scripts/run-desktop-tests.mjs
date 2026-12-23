@@ -2,7 +2,8 @@ import { spawnSync } from 'node:child_process';
 
 // Runs every desktop suite one after another against the current build and reports them together,
 // so one failure does not hide the others. Windows from different suites must not overlap.
-const suites = [
+// Naming suites on the command line runs only those.
+const all = [
   'simple-ui.e2e',
   'electron.e2e',
   'demo.e2e',
@@ -16,6 +17,10 @@ const suites = [
   'file-sets.e2e',
   'recovery-crash',
 ];
+const chosen = process.argv.slice(2);
+const unknown = chosen.filter((suite) => !all.includes(suite));
+if (unknown.length) throw new Error(`没有这套桌面检查：${unknown.join('、')}`);
+const suites = chosen.length ? chosen : all;
 const failed = [];
 for (const suite of suites) {
   console.log(`\n=== ${suite} ===`);

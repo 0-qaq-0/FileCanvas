@@ -63,7 +63,7 @@ npm.cmd run package:win  # 生成 Windows x64 免安装 EXE（输出到 release�
 
 中断恢复单独用 `node tests/e2e/recovery-crash.mjs` 运行，它也包含在 `test:desktop` 里。页面崩溃恢复由 `crash-reload-main.cjs` 在不接 Playwright 的真实 Electron 中验证，因为 Playwright 的调试器会让崩溃后的新页面停住。打包后的检查是 `tests/smoke` 里的 `smoke-package.mjs --demo` 和 `smoke-portable.ps1`。
 
-推送到 GitHub 后，`.github/workflows/ci.yml` 会在 Windows 上运行类型、ESLint、格式、单元检查和 `test:simple`。
+推送到 GitHub 后，`.github/workflows/ci.yml` 会在 Windows 上运行类型、ESLint、格式、单元检查和全部桌面检查（分三组同时运行）。只想跑其中几套时，可用 `npm.cmd run test:desktop -- views.e2e file-sets.e2e`。
 
 出问题时，**更多工具 → 使用说明** 底部可以看到版本号和数据位置，并能打开日志文件夹。日志只保存在本机，记录错误信息（可能包含文件名），不含文件正文和密钥。
 
