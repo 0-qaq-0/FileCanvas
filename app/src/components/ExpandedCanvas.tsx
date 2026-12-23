@@ -21,6 +21,7 @@ import {
   topLevelSelection,
   isDescendant,
   moveConflict,
+  withDescendants,
 } from '../domain/workspace';
 import {
   CANVAS_RIGHT_MARGIN,
@@ -33,6 +34,7 @@ import {
   folderAt,
   snapPositions,
 } from '../domain/canvas-layout';
+import { pendingLabel } from '../domain/listing';
 import type { ArrangeMode, Positions } from '../domain/canvas-layout';
 import type { FilterResult } from '../domain/filter';
 import type { MenuItem } from './ContextMenu';
@@ -132,6 +134,7 @@ type Gesture =
 export function Canvas(props: Props) {
   const { nodes, parentId, selected, onSelect, onLayout, onMove } = props;
   const folderSummaries = useMemo(() => summarizeFolders(nodes), [nodes]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
   // All layout, hit-testing and dragging stay in canvas coordinates; the zoom only scales how
   // the surface is painted, and point() converts pointer positions back.
   const zoom = props.zoom ?? 1,
@@ -179,12 +182,6 @@ export function Canvas(props: Props) {
   useEffect(() => {
     props.onExpandedChange?.([...expanded].filter((id) => nodes[id]?.kind === 'folder'));
   }, [expanded]);
-  function pendingLabel(node: CanvasNode) {
-    if (!node.source) return '待新建';
-    const target = `${props.rootPath.replace(/[\\/]+$/, '')}\\${relativeTarget(nodes, node.id).join('\\')}`;
-    if (target === node.source.path) return '';
-    return node.name !== node.source.name ? '待改名 / 移动' : '待移动';
-  }
   function measure() {
     const el = container.current;
     if (!el) return;
@@ -321,9 +318,8 @@ export function Canvas(props: Props) {
         selected.includes(node.id) ? selected : additive ? [...selected, node.id] : [node.id],
       ).filter((id) => byId.has(id));
       onSelect(ids);
-      const visualIds = layout
-        .filter((r) => ids.some((id) => isDescendant(nodes, r.id, id)))
-        .map((r) => r.id);
+      const carried = withDescendants(nodes, ids);
+      const visualIds = layout.filter((r) => carried.has(r.id)).map((r) => r.id);
       gesture.current = {
         type: 'cards',
         startX: p.x,
@@ -522,7 +518,7 @@ export function Canvas(props: Props) {
   function arrange(mode: ArrangeMode, all = false) {
     const layer = layout.filter((r) => nodes[r.id].parentId === parentId);
     const selectionOnly = !all && selected.length > 0;
-    const chosen = selectionOnly ? layer.filter((r) => selected.includes(r.id)) : layer;
+    const chosen = selectionOnly ? layer.filter((r) => selectedSet.has(r.id)) : layer;
     if (!chosen.length) {
       props.onNotice?.('没有可以排列的项目：请先选中画布上的卡片。');
       return;
@@ -550,21 +546,6 @@ export function Canvas(props: Props) {
       `已${mode === 'type' ? '按类型排列' : '排列整齐'} ${chosen.length} 项${selectionOnly ? '（仅选中的）' : ''}，Ctrl+Z 可撤销。`,
     );
   }
-  // Ctrl+A picks everything on this layer (or just the filter matches), the usual start of
-  // "pile it all up, select, drop into a folder".
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'a') return;
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      if (document.querySelector('[role="dialog"], [role="menu"], .modal-backdrop')) return;
-      event.preventDefault();
-      if (props.filterResult?.matches.size) props.onSelectMatches();
-      else onSelect(children(nodes, parentId).map((n) => n.id));
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
   function externalIds(e: React.DragEvent) {
     try {
       const ids = JSON.parse(
@@ -846,13 +827,13 @@ export function Canvas(props: Props) {
                   role={r.expanded ? 'group' : 'button'}
                   tabIndex={0}
                   aria-label={`画布 ${node.name}`}
-                  aria-pressed={!r.expanded ? selected.includes(node.id) : undefined}
+                  aria-pressed={!r.expanded ? selectedSet.has(node.id) : undefined}
                   data-testid="canvas-card"
                   data-node-id={node.id}
                   data-name={node.name}
                   data-expanded={r.expanded}
                   data-folder-id={isFolder ? node.id : undefined}
-                  className={`${r.expanded ? 'folder-container' : 'canvas-card'} ${isFolder && !r.expanded ? 'is-folder' : ''} ${selected.includes(node.id) ? 'selected' : ''} ${draft[node.id] ? 'dragging' : ''} ${hover === node.id ? 'drop-target' : ''} ${props.highlighted === node.id ? 'recommended-target' : ''} ${dim ? 'dimmed' : ''} ${hit ? 'filter-hit' : ''}`}
+                  className={`${r.expanded ? 'folder-container' : 'canvas-card'} ${isFolder && !r.expanded ? 'is-folder' : ''} ${selectedSet.has(node.id) ? 'selected' : ''} ${draft[node.id] ? 'dragging' : ''} ${hover === node.id ? 'drop-target' : ''} ${props.highlighted === node.id ? 'recommended-target' : ''} ${dim ? 'dimmed' : ''} ${hit ? 'filter-hit' : ''}`}
                   style={{
                     left: p.x,
                     top: p.y,
@@ -932,8 +913,10 @@ export function Canvas(props: Props) {
                         </button>
                         <FileIcon name={node.name} folder open size={19} />
                         <strong>{node.name}</strong>
-                        {pendingLabel(node) && (
-                          <span className="pending-badge">{pendingLabel(node)}</span>
+                        {pendingLabel(nodes, props.rootPath, node) && (
+                          <span className="pending-badge">
+                            {pendingLabel(nodes, props.rootPath, node)}
+                          </span>
                         )}
                         <small title={folderDescription(folderSummaries.get(node.id)!)}>
                           {folderSummaries.get(node.id)?.files ?? 0} 个文件
@@ -970,8 +953,10 @@ export function Canvas(props: Props) {
                             ? ''
                             : fileInfo(node.name).shortLabel}
                       </span>
-                      {pendingLabel(node) && (
-                        <span className="pending-badge card-pending">{pendingLabel(node)}</span>
+                      {pendingLabel(nodes, props.rootPath, node) && (
+                        <span className="pending-badge card-pending">
+                          {pendingLabel(nodes, props.rootPath, node)}
+                        </span>
                       )}
                       {inside > 0 && !hit && (
                         <span className="filter-badge">含 {inside} 个匹配</span>

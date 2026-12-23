@@ -228,6 +228,13 @@ try {
   await expect(page.locator('.filter-count')).toContainText('项匹配');
   expect(await page.locator('.list-row.dimmed').count()).toBeGreaterThan(0);
   expect(await page.locator('.list-row.filter-hit').count()).toBeGreaterThan(0);
+  // With a filter on, Ctrl+A means the matches here too, not the whole level.
+  const matches = parseInt(await page.locator('.filter-count').innerText(), 10);
+  expect(matches).toBeLessThan(18);
+  await page.locator('.list-row.filter-hit').first().click();
+  await page.keyboard.press('Control+a');
+  await expect(page.locator('.selection-toolbar')).toContainText(`已选择 ${matches} 项`);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '清除筛选' }).click();
   await expect(page.locator('.list-row.dimmed')).toHaveCount(0);
   pass('右键菜单与画布一致；筛选淡化未匹配项并高亮命中项');

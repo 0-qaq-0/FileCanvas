@@ -49,7 +49,7 @@ function summarize(paths: { segments: string[]; folder: boolean }[]): LevelSumma
  * sources already point at the new places. Only what is on the canvas is counted.
  */
 export function comparePlan(nodes: NodeMap, rootPath: string): PlanComparison {
-  const root = rootPath.replace(/[\\/]+$/, '');
+  const root = rootPath.replace(/[\\/]+$/, '').replace(/\//g, '\\');
   const prefix = `${root}\\`.toLowerCase();
   const before: { segments: string[]; folder: boolean }[] = [];
   const after: { segments: string[]; folder: boolean }[] = [];

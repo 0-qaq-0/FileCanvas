@@ -48,6 +48,7 @@ const env = {
   ...process.env,
   TEMP: shots,
   TMP: shots,
+  TMPDIR: shots,
   FILECANVAS_E2E: '1',
   FILECANVAS_TEST_DATA: data,
   FILECANVAS_TEST_ROOT: root,

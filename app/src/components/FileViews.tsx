@@ -173,6 +173,7 @@ interface Props {
 export function ListingView(props: Props) {
   const { mode, nodes, rootPath, parentId, selected, sortKey, sortDir } = props;
   const folderSummaries = useMemo(() => summarizeFolders(nodes), [nodes]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [hover, setHover] = useState<string | null | undefined>(undefined);
@@ -306,7 +307,7 @@ export function ListingView(props: Props) {
       dim = !!props.filterResult && !hit && !inside;
     return {
       role: 'option' as const,
-      'aria-selected': selected.includes(node.id),
+      'aria-selected': selectedSet.has(node.id),
       'aria-label': node.name,
       'data-testid': 'view-item',
       'data-id': node.id,
@@ -314,7 +315,7 @@ export function ListingView(props: Props) {
       tabIndex: tabStop === node.id ? 0 : -1,
       draggable: true,
       className: [
-        selected.includes(node.id) ? 'selected' : '',
+        selectedSet.has(node.id) ? 'selected' : '',
         hover === node.id ? 'drop-target' : '',
         props.highlighted === node.id ? 'recommended-target' : '',
         dim ? 'dimmed' : '',

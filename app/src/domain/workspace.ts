@@ -239,12 +239,16 @@ export function redo(state: Workspace): Workspace {
  * The comparison is exact, like the preview's, because a case-only rename is a real change.
  */
 export function pendingNodes(project: Project): CanvasNode[] {
-  const root = project.rootPath.replace(/[\\/]+$/, '');
   return Object.values(project.nodes).filter(
     (node) =>
-      !node.source ||
-      `${root}\\${relativeTarget(project.nodes, node.id).join('\\')}` !== node.source.path,
+      !node.source || plannedPath(project.rootPath, project.nodes, node.id) !== node.source.path,
   );
+}
+/** Where the plan puts an item on disk, written like the root's own path. */
+export function plannedPath(rootPath: string, nodes: NodeMap, id: string): string {
+  // Always \ on Windows; the desktop checks can also run on a system that uses /.
+  const separator = rootPath.startsWith('/') ? '/' : '\\';
+  return [rootPath.replace(/[\\/]+$/, ''), ...relativeTarget(nodes, id)].join(separator);
 }
 /** True while the canvas plan differs from the disk. */
 export function hasPendingPlan(project: Project): boolean {
@@ -263,30 +267,105 @@ export function setGridColumns(columns: number) {
 export function preferredColumns(): number {
   return gridColumns;
 }
-function vacantPosition(
-  nodes: NodeMap,
-  parentId: string | null,
-  start: number,
-  position = { x: 32, y: 32 },
-): { x: number; y: number } {
-  const occupied = children(nodes, parentId);
-  const columns = gridColumns;
-  for (let index = start; index < MAX_NODES * 2; index++) {
-    const block = Math.floor(index / 1000);
-    const x = Math.min(position.x, 45000) + ((index % columns) + block * columns) * 156;
-    const y = Math.min(position.y, 45000) + Math.floor((index % 1000) / columns) * 156;
-    if (x > 49000 || y > 49000) continue;
-    if (!occupied.some((n) => x < n.x + 148 && x + 148 > n.x && y < n.y + 150 && y + 150 > n.y))
-      return { x, y };
+type Spot = { x: number; y: number };
+// Two cards collide when they are closer than this in both directions.
+const SPOT_WIDTH = 148;
+const SPOT_HEIGHT = 150;
+/**
+ * Hands out free spots while items are added or moved. The cards of a folder are indexed by
+ * where they are, so placing thousands of items at once does not compare each with all others.
+ * Every change of parent or position made meanwhile has to go through `put` and `take`.
+ */
+function placer(nodes: NodeMap) {
+  interface Layer {
+    count: number;
+    cells: Map<number, Spot[]>;
+    // Where the previous search from the same start ended: everything before it is taken.
+    reached: Map<string, number>;
   }
-  throw new Error('附近没有可用布局空间，请先排列现有卡片。');
+  const layers = new Map<string | null, Layer>();
+  const layerOf = (parentId: string | null) => {
+    let layer = layers.get(parentId);
+    if (!layer) layers.set(parentId, (layer = { count: 0, cells: new Map(), reached: new Map() }));
+    return layer;
+  };
+  const cell = (x: number, y: number) =>
+    Math.floor(x / SPOT_WIDTH) * 1000 + Math.floor(y / SPOT_HEIGHT);
+  const put = (parentId: string | null, { x, y }: Spot) => {
+    const layer = layerOf(parentId);
+    layer.count++;
+    const key = cell(x, y);
+    const spots = layer.cells.get(key);
+    if (spots) spots.push({ x, y });
+    else layer.cells.set(key, [{ x, y }]);
+  };
+  const take = (parentId: string | null, { x, y }: Spot) => {
+    const layer = layerOf(parentId);
+    const spots = layer.cells.get(cell(x, y)) ?? [];
+    const index = spots.findIndex((spot) => spot.x === x && spot.y === y);
+    if (index < 0) return;
+    spots.splice(index, 1);
+    layer.count--;
+    layer.reached.clear();
+  };
+  const isFree = (layer: Layer, x: number, y: number) => {
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (const spot of layer.cells.get(cell(x + dx * SPOT_WIDTH, y + dy * SPOT_HEIGHT)) ?? [])
+          if (Math.abs(x - spot.x) < SPOT_WIDTH && Math.abs(y - spot.y) < SPOT_HEIGHT) return false;
+    return true;
+  };
+  /** The first free grid spot, counting `start` spots on from `position`. */
+  const find = (parentId: string | null, start: number, position: Spot = { x: 32, y: 32 }) => {
+    const layer = layerOf(parentId);
+    const columns = gridColumns;
+    const origin = `${position.x},${position.y}`;
+    const from = Math.max(start, layer.reached.get(origin) ?? 0);
+    for (let index = from; index < MAX_NODES * 2; index++) {
+      const block = Math.floor(index / 1000);
+      const x = Math.min(position.x, 45000) + ((index % columns) + block * columns) * 156;
+      const y = Math.min(position.y, 45000) + Math.floor((index % 1000) / columns) * 156;
+      if (x > 49000 || y > 49000 || !isFree(layer, x, y)) continue;
+      // Only a search from the very beginning proves that everything before is taken.
+      if (start === 0) layer.reached.set(origin, index);
+      return { x, y };
+    }
+    throw new Error('附近没有可用布局空间，请先排列现有卡片。');
+  };
+  for (const node of Object.values(nodes)) put(node.parentId, node);
+  return { put, take, find, count: (parentId: string | null) => layerOf(parentId).count };
 }
+/** The given items without those that sit inside another given one. */
 export function topLevelSelection(nodes: NodeMap, ids: string[]): string[] {
-  return ids.filter(
-    (id) =>
-      nodes[id] &&
-      !ids.some((other) => other !== id && isDescendant(nodes, nodes[id].parentId, other)),
-  );
+  const chosen = new Set(ids);
+  return ids.filter((id) => {
+    if (!nodes[id]) return false;
+    const visited = new Set<string>();
+    for (let up = nodes[id].parentId; up && nodes[up]; up = nodes[up].parentId) {
+      if (up !== id && chosen.has(up)) return false;
+      if (visited.has(up)) throw new Error('检测到循环文件夹。');
+      visited.add(up);
+    }
+    return true;
+  });
+}
+/** The given items and everything inside them, looked up once for the whole project. */
+export function withDescendants(nodes: NodeMap, ids: Iterable<string>): Set<string> {
+  const result = new Set<string>();
+  const inside = new Map<string, string[]>();
+  for (const node of Object.values(nodes))
+    if (node.parentId) {
+      const list = inside.get(node.parentId);
+      if (list) list.push(node.id);
+      else inside.set(node.parentId, [node.id]);
+    }
+  const queue = [...ids].filter((id) => nodes[id]);
+  for (const id of queue) {
+    if (result.has(id)) continue;
+    result.add(id);
+    queue.push(...(inside.get(id) ?? []));
+  }
+  return result;
 }
 /** Why dropping `ids` into `parentId` would be refused, or null when it can go there. */
 export function moveConflict(
@@ -294,11 +373,14 @@ export function moveConflict(
   ids: string[],
   parentId: string | null,
 ): string | null {
-  const moving = topLevelSelection(nodes, ids).filter((id) => nodes[id].parentId !== parentId);
-  if (moving.some((id) => isDescendant(nodes, parentId, id))) return '不能放进自己或自己的子文件夹';
+  const moving = new Set(
+    topLevelSelection(nodes, ids).filter((id) => nodes[id].parentId !== parentId),
+  );
+  if ([...moving].some((id) => isDescendant(nodes, parentId, id)))
+    return '不能放进自己或自己的子文件夹';
   const names = new Set(
     children(nodes, parentId)
-      .filter((child) => !moving.includes(child.id))
+      .filter((child) => !moving.has(child.id))
       .map((child) => child.name.toLowerCase()),
   );
   const seen = new Set<string>();
@@ -326,16 +408,17 @@ export function moveNodes(
       if (isDescendant(nodes, parentId, id))
         throw new Error('不能把文件夹放入自己或自己的子文件夹。');
     }
+    const spots = placer(nodes);
     moving.forEach((id) => {
-      if (isDescendant(nodes, parentId, id))
-        throw new Error('不能把文件夹放入自己或自己的子文件夹。');
       const given = positions?.[id];
       const position = given
         ? {
             x: Math.round(Math.max(0, Math.min(49000, given.x))),
             y: Math.round(Math.max(0, Math.min(49000, given.y))),
           }
-        : vacantPosition(nodes, parentId, children(nodes, parentId).length);
+        : spots.find(parentId, spots.count(parentId));
+      spots.take(nodes[id].parentId, nodes[id]);
+      spots.put(parentId, position);
       nodes[id].parentId = parentId;
       nodes[id].x = position.x;
       nodes[id].y = position.y;
@@ -361,16 +444,18 @@ export function moveToNewFolder(
       throw new Error(`这里已有“${name}”，请换一个名称，或使用“移动到…”。`);
     if (moving.some((id) => isDescendant(nodes, where, id)))
       throw new Error('不能把文件夹放入自己或自己的子文件夹。');
+    const spots = placer(nodes);
     nodes[folderId] = {
       id: folderId,
       name,
       kind: 'folder',
       parentId: where,
       source: null,
-      ...vacantPosition(nodes, where, children(nodes, where).length),
+      ...spots.find(where, spots.count(where)),
     };
     moving.forEach((id, index) => {
-      const position = vacantPosition(nodes, folderId, index);
+      const position = spots.find(folderId, index);
+      spots.put(folderId, position);
       nodes[id].parentId = folderId;
       nodes[id].x = position.x;
       nodes[id].y = position.y;
@@ -380,14 +465,14 @@ export function moveToNewFolder(
 export function addFolder(state: Workspace, name: string, parentId: string | null): Workspace {
   return commit(state, '新建文件夹', (nodes) => {
     const id = crypto.randomUUID();
-    const index = children(nodes, parentId).length;
+    const spots = placer(nodes);
     nodes[id] = {
       id,
       name,
       kind: 'folder',
       parentId,
       source: null,
-      ...vacantPosition(nodes, parentId, index),
+      ...spots.find(parentId, spots.count(parentId)),
     };
   });
 }
@@ -404,22 +489,22 @@ export function importEntries(
   position?: { x: number; y: number },
 ): Workspace {
   return commit(state, '加入整理画布', (nodes) => {
+    const spots = placer(nodes);
     for (const { entry, parentSourceId } of entries) {
       if (nodes[entry.id]) continue;
       const parent = parentSourceId ?? parentId;
-      const offset = children(nodes, parent).length;
+      const spot =
+        position && !parentSourceId
+          ? spots.find(parent, 0, position)
+          : spots.find(parent, spots.count(parent));
+      spots.put(parent, spot);
       nodes[entry.id] = {
         id: entry.id,
         name: entry.name,
         kind: entry.kind,
         parentId: parent,
         source: entry,
-        ...vacantPosition(
-          nodes,
-          parent,
-          position && !parentSourceId ? 0 : offset,
-          !parentSourceId ? position : undefined,
-        ),
+        ...spot,
       };
     }
   });

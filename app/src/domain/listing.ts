@@ -1,6 +1,6 @@
 import type { CanvasNode, NodeMap } from './types';
 import type { GroupBy, SortDir, SortKey } from './preferences';
-import { children, relativeTarget } from './workspace';
+import { children, plannedPath } from './workspace';
 import { extensionOf, monthOf, typeOf } from './recipes';
 
 // Pure helpers behind the tile, group and list views: what the plan says about a node, how
@@ -10,8 +10,7 @@ import { extensionOf, monthOf, typeOf } from './recipes';
 /** '' when the node still matches the disk; otherwise the badge text shown on it. */
 export function pendingLabel(nodes: NodeMap, rootPath: string, node: CanvasNode): string {
   if (!node.source) return '待新建';
-  const target = `${rootPath.replace(/[\\/]+$/, '')}\\${relativeTarget(nodes, node.id).join('\\')}`;
-  if (target === node.source.path) return '';
+  if (plannedPath(rootPath, nodes, node.id) === node.source.path) return '';
   return node.name !== node.source.name ? '待改名 / 移动' : '待移动';
 }
 

@@ -64,6 +64,7 @@ import {
   undo,
   workspace,
   isDescendant,
+  withDescendants,
   moveToNewFolder,
   preferredColumns,
   setGridColumns,
@@ -480,11 +481,13 @@ export default function App() {
         }
         if (event.key.toLowerCase() === 'a' && state) {
           event.preventDefault();
-          setSelected(
-            Object.values(state.project.nodes)
-              .filter((n) => n.parentId === parentId)
-              .map((n) => n.id),
-          );
+          if (filterResult?.matches.size) selectMatches();
+          else
+            setSelected(
+              Object.values(state.project.nodes)
+                .filter((n) => n.parentId === parentId)
+                .map((n) => n.id),
+            );
         }
       }
       if (
@@ -513,7 +516,7 @@ export default function App() {
     }
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, [state, dialog, selected, parentId, busy, menu, tour, operation, focused]);
+  }, [state, dialog, selected, parentId, busy, menu, tour, operation, focused, filter]);
   useEffect(() => {
     function dismiss(event: PointerEvent | KeyboardEvent) {
       if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
@@ -741,15 +744,10 @@ export default function App() {
   }
   // Files of the selection; a folder brings the files inside it that are on the canvas.
   function selectedFiles(nodes: NodeMap, ids: string[]) {
-    const all = Object.values(nodes);
     return uniqueGroupFiles(
-      ids.flatMap((id) => {
+      [...withDescendants(nodes, ids)].flatMap((id) => {
         const node = nodes[id];
-        if (!node) return [];
-        if (node.kind === 'file') return node.source ? [node.source.path] : [];
-        return all
-          .filter((item) => item.kind === 'file' && item.source && isDescendant(nodes, item.id, id))
-          .map((item) => item.source!.path);
+        return node.kind === 'file' && node.source ? [node.source.path] : [];
       }),
     );
   }
@@ -1163,10 +1161,7 @@ export default function App() {
     edit((s) => {
       const sources: string[] = [];
       const next = commit(s, '移出画布', (nodes) => {
-        const removed = Object.keys(nodes).filter((id) =>
-          selected.some((parent) => isDescendant(nodes, id, parent)),
-        );
-        for (const id of removed) {
+        for (const id of withDescendants(nodes, selected)) {
           if (nodes[id].source) sources.push(id);
           delete nodes[id];
         }
@@ -1185,6 +1180,7 @@ export default function App() {
   }
   const nodes = state?.project.nodes ?? {};
   const imported = new Set(Object.keys(nodes));
+  const selectedTree = showAi ? withDescendants(nodes, selected) : null;
   const ancestors: { id: string; name: string }[] = [];
   let nav = parentId;
   while (nav && nodes[nav]) {
@@ -1194,6 +1190,12 @@ export default function App() {
   const fileCount = Object.values(nodes).filter((n) => n.kind === 'file').length;
   const pendingCount = state ? pendingNodes(state.project).length : 0;
   const filterResult = state ? filterLayer(nodes, parentId, filter) : null;
+  function selectMatches() {
+    if (!filterResult?.matches.size) return;
+    const ids = selectableMatches(nodes, filterResult);
+    setSelected(ids);
+    notify(`已选中 ${ids.length} 项匹配的条目，可移入新文件夹或批量处理。`);
+  }
   const tipKey = `${state?.project.id ?? ''}:${parentId ?? ''}`;
   const tipData = state
     ? suggestRecipes(state, parentId, {
@@ -1636,12 +1638,7 @@ export default function App() {
                 filterResult={filterResult}
                 filterRef={filterRef}
                 onFilterChange={setFilter}
-                onSelectMatches={() => {
-                  if (!filterResult?.matches.size) return;
-                  const ids = selectableMatches(nodes, filterResult);
-                  setSelected(ids);
-                  notify(`已选中 ${ids.length} 项匹配的条目，可移入新文件夹或批量处理。`);
-                }}
+                onSelectMatches={selectMatches}
                 highlighted={highlighted}
                 onMove={move}
                 onImport={add}
@@ -1690,12 +1687,7 @@ export default function App() {
                 filterResult={filterResult}
                 filterRef={filterRef}
                 onFilterChange={setFilter}
-                onSelectMatches={() => {
-                  if (!filterResult?.matches.size) return;
-                  const ids = selectableMatches(nodes, filterResult);
-                  setSelected(ids);
-                  notify(`已选中 ${ids.length} 项匹配的条目，可移入新文件夹或批量处理。`);
-                }}
+                onSelectMatches={selectMatches}
                 onSelect={setSelected}
                 onEnter={enter}
                 onInspect={(id) => {
@@ -1747,13 +1739,7 @@ export default function App() {
               parentId={parentId}
               ids={
                 selected.length
-                  ? Object.values(nodes)
-                      .filter(
-                        (n) =>
-                          selected.includes(n.id) ||
-                          selected.some((id) => isDescendant(nodes, n.parentId, id)),
-                      )
-                      .map((n) => n.id)
+                  ? Object.keys(nodes).filter((id) => selectedTree?.has(id))
                   : Object.values(nodes)
                       .filter((n) => parentId === null || isDescendant(nodes, n.parentId, parentId))
                       .map((n) => n.id)
