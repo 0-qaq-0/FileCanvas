@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push makes the checks of the previous one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     # Hard links, paths and the packaged app are Windows-specific, so everything runs on Windows.
@@ -32,13 +37,44 @@ jobs:
         run: npm run format:check
       - name: Unit tests
         run: npm test
-      # test:simple builds first, then drives the real Electron window.
-      - name: Build and desktop check
-        run: npm run test:simple
-      - name: Keep the desktop check's screenshots when it fails
+
+  # Drives the real Electron window. Split so that the suites, which cannot share a desktop,
+  # still finish quickly; locally `npm run test:desktop` runs all of them one after another.
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: basics
+            suites: simple-ui.e2e electron.e2e demo.e2e tutorial.e2e
+          - name: organizing
+            suites: smart-organize.e2e settings.e2e views.e2e expanded-flow.e2e
+          - name: robustness
+            suites: maturity.e2e file-sets.e2e canvas-ai.e2e recovery-crash
+    name: desktop (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use a long temporary path
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The runner's 1024x768 screen is smaller than the windows some suites measure.
+      - name: Use a larger screen
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - run: npm run test:desktop -- ${{ matrix.suites }}
+      - name: Keep the screenshots when it fails
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-results
+          name: desktop-results-${{ matrix.name }}
           path: test-results/
           if-no-files-found: ignore

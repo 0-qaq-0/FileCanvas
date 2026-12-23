@@ -83,6 +83,9 @@ if (childMode) {
     );
     await fs.writeFile(path.join(root, 'Source', '第二个.txt'), '另外一份真实内容');
     await fs.writeFile(path.join(root, '不参与.txt'), '保持不变');
+    // Three files that take each other's names, so every original place is also a new place.
+    for (const n of [1, 2, 3])
+      await fs.writeFile(path.join(root, '交付', `编号${n}.txt`), `编号 ${n} 的内容`);
     const initial = importEntries(
       workspace(createProject(root)),
       await importPaths(root, [path.join(root, 'Source'), path.join(root, '交付')]),
@@ -92,7 +95,14 @@ if (childMode) {
     let next = moveNodes(initial, [get('Source').id], get('交付').id);
     next = renameNode(next, get('Example.txt').id, 'example.txt');
     next = renameNode(next, get('Child').id, 'child'); // case-only folder rename with a file inside
-    const planned = next.project,
+    const cycle = { '编号1.txt': '编号2.txt', '编号2.txt': '编号3.txt', '编号3.txt': '编号1.txt' };
+    const nodes = Object.fromEntries(
+      Object.entries(next.project.nodes).map(([id, n]) => [
+        id,
+        { ...n, name: cycle[n.name] ?? n.name },
+      ]),
+    );
+    const planned = { ...next.project, nodes },
       baseline = inventoryDigest(await inventory(root));
     const hashes = [
       await hashFile(path.join(root, 'Source', 'Child', 'Example.txt')),
@@ -139,6 +149,11 @@ if (childMode) {
           f.hashes[0],
         );
         assert.equal(await hashFile(path.join(f.root, 'Source', '第二个.txt')), f.hashes[1]);
+        for (const n of [1, 2, 3])
+          assert.equal(
+            await fs.readFile(path.join(f.root, '交付', `编号${n}.txt`), 'utf8'),
+            `编号 ${n} 的内容`,
+          );
         checks.push({ phase, edge, step, recovered: true });
       }
       console.log(`PASS ${phase} ${edge}: ${count} mutation boundaries recovered`);

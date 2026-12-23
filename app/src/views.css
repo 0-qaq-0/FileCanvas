@@ -232,3 +232,15 @@ button.row-toggle:hover {
 .listing-scroll {
   user-select: none;
 }
+
+/* Rows and tiles outside the visible area are not laid out or painted, so a folder with
+   thousands of files stays quick to open, filter and scroll. They remain in the page, so
+   keyboard focus, selection and scrolling to an item work as before. */
+.list-row {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 47px;
+}
+.canvas-card.tile {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 170px;
+}

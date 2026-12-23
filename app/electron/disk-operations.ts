@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -66,6 +67,8 @@ interface Journal {
   staging: string;
   createdAt: string;
   error?: string;
+  // What restoring could not simply put back, in the user's words.
+  notice?: string;
 }
 interface Prepared {
   id: string;
@@ -82,6 +85,9 @@ const FOLDER: Fingerprint = { kind: 'folder', identity: '', size: '', modified: 
 const PROBE = /^\.filecanvas-probe-[0-9a-f-]{36}-[ab]$/;
 // How many finished operations stay under history/ for troubleshooting.
 const HISTORY_KEPT = 20;
+// A record of 5000 files with the longest paths takes about 40 MB. One that can be written must
+// also be readable, or an interrupted operation could not be recovered.
+const MAX_RECORD_BYTES = 128 * 1024 * 1024;
 
 function ancestors(root: string, filename: string): string[] {
   const output: string[] = [];
@@ -153,7 +159,7 @@ export class DiskOperations {
     await noLinks(this.directory, filename);
     let raw: any;
     try {
-      if ((await fs.stat(filename)).size > 32 * 1024 * 1024) throw new Error('整理记录过大。');
+      if ((await fs.stat(filename)).size > MAX_RECORD_BYTES) throw new Error('整理记录过大。');
       raw = JSON.parse(await fs.readFile(filename, 'utf8'));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -289,7 +295,7 @@ export class DiskOperations {
       // Every folder's records live here, so one unreadable record must not stop this folder.
       let raw: { root?: unknown; status?: unknown };
       try {
-        if ((await fs.stat(filename)).size > 32 * 1024 * 1024) continue;
+        if ((await fs.stat(filename)).size > MAX_RECORD_BYTES) continue;
         raw = JSON.parse(await fs.readFile(filename, 'utf8'));
       } catch {
         continue;
@@ -333,8 +339,12 @@ export class DiskOperations {
           ? '上次文件整理未完成，请先恢复文件位置。'
           : j.status === 'applied'
             ? '上次整理已应用并核验，可恢复文件位置。'
-            : '文件位置已恢复。'),
+            : (j.notice ?? '文件位置已恢复。')),
     };
+  }
+  /** What the last restore left out or brought back changed; null when everything is as it was. */
+  async restoreNotice(root: string, projectId: string): Promise<string | null> {
+    return (await this.load(root, projectId))?.notice ?? null;
   }
   async available(root: string, projectId: string) {
     return !!(await this.status(root, projectId))?.canUndo;
@@ -452,9 +462,15 @@ export class DiskOperations {
   // (`deep`) is reserved for the final verification, and for journals written
   // before size/mtime were recorded.
   private async assertFile(j: Journal, filename: string, m: FileMove, deep = false) {
-    await noLinks(j.root, filename);
+    // The folders above must be real; the file itself is looked at once, right below, where a
+    // link is refused because it is not a regular file.
+    await noLinks(j.root, path.dirname(filename));
     const stat = await statOrNull(filename);
     if (!stat) return false;
+    // Files may take each other's names (01 becomes 02, 02 becomes 03). A place still held by
+    // another file of this operation is not this one's; that file's own move checks it.
+    if (identity(stat) !== m.identity && j.moves.some((o) => o.identity === identity(stat)))
+      return false;
     const unchanged =
       stat.isFile() &&
       identity(stat) === m.identity &&
@@ -593,8 +609,8 @@ export class DiskOperations {
       else delete result[d];
     }
     for (const d of j.removedDirectories) result[d] = j.baseline[d] ?? FOLDER;
+    for (const m of j.moves) delete result[m.target];
     for (const m of j.moves) {
-      delete result[m.target];
       result[m.source] = j.baseline[m.source];
       for (const a of ancestors(j.root, m.source)) result[a] ??= j.baseline[a] ?? FOLDER;
     }
@@ -623,7 +639,100 @@ export class DiskOperations {
     }
     await this.removeEmpty(j, [j.staging]);
   }
+  // Files keep being used after an operation, so by the time it is restored some were edited,
+  // replaced, renamed or deleted. This brings the journal in line with what is there now, before
+  // anything is touched: an edited file goes back with its latest content, one that is gone is
+  // left out, and a place taken by another file stops the restore while the record is still as it
+  // was, so clearing that place and trying again works.
+  private async settle(j: Journal) {
+    if (!(await statOrNull(j.root))?.isDirectory())
+      throw new Error('整理目录现在无法访问，请确认磁盘已连接后再恢复。');
+    const moves: FileMove[] = [];
+    const baseline = { ...j.baseline };
+    const occupied: string[] = [];
+    const missing: string[] = [];
+    let edited = 0;
+    type Found = { filename: string; stat: BigIntStats };
+    const known = new Set(j.moves.map((m) => m.identity));
+    const located: { m: FileMove; found: Found[]; own?: Found }[] = [];
+    for (const m of j.moves) {
+      const found: Found[] = [];
+      for (const filename of [m.stage, m.target, m.source]) {
+        await noLinks(j.root, path.dirname(filename));
+        const stat = await statOrNull(filename);
+        if (stat?.isSymbolicLink())
+          throw new Error(`文件的位置现在是一个链接，已停止：${filename}`);
+        if (stat) found.push({ filename, stat });
+      }
+      const at = (filename: string) => found.find((f) => f.filename === filename);
+      const target = at(m.target);
+      const own =
+        at(m.stage) ??
+        found.find((f) => identity(f.stat) === m.identity) ??
+        // Many programs save by writing a new file under the same name.
+        (target?.stat.isFile() && !known.has(identity(target.stat)) ? target : undefined);
+      located.push({ m, found, own });
+    }
+    // Files that took each other's names stand in each other's original places. They all leave
+    // before any is put back, so only a file from outside this operation is in the way.
+    const claimed = new Set(located.flatMap(({ own }) => (own ? [identity(own.stat)] : [])));
+    for (const { m, found, own } of located) {
+      if (!own) {
+        missing.push(m.target);
+        continue;
+      }
+      // Already back where it came from; whatever is at the target now is not this file.
+      const others = found.filter((f) => !claimed.has(identity(f.stat)));
+      if (own.filename === m.source && others.length) continue;
+      if (others.length) {
+        occupied.push(...others.map((f) => f.filename));
+        continue;
+      }
+      const size = own.stat.size.toString(),
+        modified = own.stat.mtimeNs.toString();
+      if (
+        identity(own.stat) === m.identity &&
+        (m.size === undefined || (m.size === size && m.modified === modified))
+      ) {
+        moves.push(m);
+        continue;
+      }
+      edited++;
+      moves.push({
+        ...m,
+        identity: identity(own.stat),
+        size,
+        modified,
+        sha256: await hashFile(own.filename),
+      });
+      baseline[m.source] = { kind: 'file', identity: identity(own.stat), size, modified };
+    }
+    const settled: Journal = { ...j, moves, baseline };
+    const leaving = new Set(moves.map((m) => lower(m.target)));
+    for (const directory of this.restoreDirectories(settled)) {
+      const stat = await statOrNull(directory);
+      if (stat && !stat.isDirectory() && !leaving.has(lower(directory))) occupied.push(directory);
+    }
+    if (occupied.length)
+      throw new Error(
+        `有 ${occupied.length} 个位置被其他文件占用，为避免覆盖没有恢复。请先把它移走或改名：${occupied[0]}`,
+      );
+    if (j.status === 'applied' && j.moves.length && missing.length === j.moves.length)
+      throw new Error('整理过的文件都已不在整理后的位置（可能改名、移走或删除），没有可以恢复的。');
+    j.moves = moves;
+    j.baseline = baseline;
+    const names = missing.slice(0, 3).map((p) => `“${path.basename(p)}”`);
+    const notes = [
+      edited ? `${edited} 个文件在整理后修改过，已带着最新内容放回。` : '',
+      missing.length
+        ? `${missing.length} 个文件已不在整理后的位置（可能改名、移走或删除），没有恢复：${names.join('、')}${missing.length > 3 ? ' 等' : ''}。`
+        : '',
+    ].join('');
+    // A retry after an interruption finds the edits already settled; keep what was said then.
+    if (notes) j.notice = `文件已恢复到原位置。${notes}`;
+  }
   private async restore(j: Journal, status: 'undone' | 'rolled-back') {
+    await this.settle(j);
     // Preserve later changes to unrelated files. Only this operation's paths
     // and empty directories belong to recovery, not the whole historical tree.
     const retained = await this.retainedDirectories(j);
@@ -758,6 +867,8 @@ export class DiskOperations {
       try {
         return await this.restore(j, 'undone');
       } catch (e) {
+        // Refused before anything was touched: the operation is still simply an applied one.
+        if (j.status === 'applied') throw e;
         j.status = 'needs-attention';
         j.error = readableError(e);
         await this.save(j);

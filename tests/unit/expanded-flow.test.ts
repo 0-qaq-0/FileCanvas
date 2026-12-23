@@ -115,7 +115,7 @@ it('creates a new classification directory and removes only that empty directory
   await expect(fs.stat(path.join(root, '新分类'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await fs.readFile(file.source!.path, 'utf8')).toContain('校园照片');
 });
-it('rejects existing targets and changed files during undo, with no overwrite', async () => {
+it('rejects existing targets, and brings a file edited since back with its latest content', async () => {
   const s = await state(),
     ns = Object.values(s.project.nodes),
     file = ns.find((n) => n.name === '方案.md')!,
@@ -128,8 +128,9 @@ it('rejects existing targets and changed files during undo, with no overwrite', 
   await fs.unlink(target);
   await disk.apply(root, planned);
   await fs.writeFile(target, '用户后来编辑的内容');
-  await expect(disk.undo(root, s.project.id)).rejects.toThrow('修改');
-  expect(await fs.readFile(target, 'utf8')).toBe('用户后来编辑的内容');
+  await disk.undo(root, s.project.id);
+  expect(await fs.readFile(file.source!.path, 'utf8')).toBe('用户后来编辑的内容');
+  await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 it('rolls back completed moves if a later move fails, preserving all original content', async () => {
   const s = await state(),

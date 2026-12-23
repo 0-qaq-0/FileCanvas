@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ArrowDown,
@@ -92,28 +92,54 @@ function useNear(
   return [ref, near];
 }
 
-function Tile({
-  node,
-  p,
-  badge,
-  summary,
-  previews,
-  root,
-}: {
+// The handlers every row and tile shares. They stay the same object between renders and find
+// their item through data-id, so selecting one of thousands of files redraws only what changed.
+type ItemEvents = Pick<
+  React.HTMLAttributes<HTMLDivElement>,
+  | 'onFocus'
+  | 'onClick'
+  | 'onDoubleClick'
+  | 'onContextMenu'
+  | 'onDragStart'
+  | 'onDragEnd'
+  | 'onDragOver'
+  | 'onDragLeave'
+  | 'onDrop'
+>;
+interface ItemProps {
   node: CanvasNode;
-  p: { className: string } & React.HTMLAttributes<HTMLDivElement>;
   badge: string;
   summary?: FolderSummary;
-  previews: boolean;
-  root: React.RefObject<HTMLElement | null>;
-}) {
+  selected: boolean;
+  tabStop: boolean;
+  state: string;
+  events: ItemEvents;
+}
+const itemAttributes = ({ node, selected, tabStop, events }: ItemProps) => ({
+  role: 'option' as const,
+  'aria-selected': selected,
+  'aria-label': node.name,
+  'data-testid': 'view-item',
+  'data-id': node.id,
+  'data-name': node.name,
+  tabIndex: tabStop ? 0 : -1,
+  draggable: true,
+  ...events,
+});
+
+const Tile = memo(function Tile({
+  previews,
+  root,
+  ...item
+}: ItemProps & { previews: boolean; root: React.RefObject<HTMLElement | null> }) {
+  const { node, badge, summary } = item;
   const [ref, near] = useNear(root);
   const folder = node.kind === 'folder';
   return (
     <div
       ref={ref}
-      {...p}
-      className={`canvas-card tile ${folder ? 'is-folder' : ''} ${p.className}`}
+      {...itemAttributes(item)}
+      className={`canvas-card tile ${folder ? 'is-folder' : ''} ${item.state}`}
     >
       <span className="card-type" title={folder ? '文件夹' : fileInfo(node.name).description}>
         {node.reviewDelete ? '待删除候选 · 未删除' : folder ? '' : fileInfo(node.name).shortLabel}
@@ -130,7 +156,66 @@ function Tile({
       <FileFacts node={node} summary={summary} />
     </div>
   );
-}
+});
+
+const ListRow = memo(function ListRow({
+  depth,
+  expanded,
+  onToggle,
+  onInspect,
+  ...item
+}: ItemProps & {
+  depth: number;
+  expanded: boolean;
+  onToggle(id: string): void;
+  onInspect(id: string): void;
+}) {
+  const { node, badge, summary } = item;
+  const folder = node.kind === 'folder';
+  return (
+    <div
+      {...itemAttributes(item)}
+      className={`list-row ${item.state}`}
+      data-depth={depth}
+      style={{ ['--depth' as string]: depth }}
+    >
+      <span className="col-name">
+        {folder ? (
+          <button
+            type="button"
+            className="row-toggle"
+            aria-label={expanded ? `收起 ${node.name}` : `展开 ${node.name}`}
+            aria-expanded={expanded}
+            onClick={() => onToggle(node.id)}
+          >
+            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+        ) : (
+          <span className="row-toggle spacer" />
+        )}
+        <FileIcon name={node.name} folder={folder} open={expanded} size={18} />
+        <span className="row-name" title={node.name}>
+          {node.name}
+        </span>
+      </span>
+      <span className="col-type">{folder ? '文件夹' : fileInfo(node.name).description}</span>
+      <span className="col-size" title={summary && folderDescription(summary)}>
+        {summary ? folderSize(summary) : formatSize(node.source?.size)}
+      </span>
+      <span className="col-date">{formatModified(node.source?.mtimeMs)}</span>
+      <span className="col-status">
+        {badge && <span className="pending-badge">{badge}</span>}
+        <button
+          className="row-preview"
+          title={`预览 ${node.name}`}
+          onClick={() => onInspect(node.id)}
+        >
+          <Eye size={15} />
+        </button>
+      </span>
+    </div>
+  );
+});
 
 interface Props {
   // Shown above the rows inside the scroller (the file sets).
@@ -173,6 +258,7 @@ interface Props {
 export function ListingView(props: Props) {
   const { mode, nodes, rootPath, parentId, selected, sortKey, sortDir } = props;
   const folderSummaries = useMemo(() => summarizeFolders(nodes), [nodes]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [hover, setHover] = useState<string | null | undefined>(undefined);
@@ -195,13 +281,20 @@ export function ListingView(props: Props) {
     () => (mode === 'groups' ? groupNodes(nodes, rootPath, level, props.groupBy) : []),
     [mode, nodes, rootPath, level, props.groupBy],
   );
-  const visible: CanvasNode[] =
-    mode === 'list'
-      ? rows.map((r) => r.node)
-      : mode === 'groups'
-        ? sections.filter((s) => !collapsed.has(s.key)).flatMap((s) => s.items)
-        : level;
-  const ids = visible.map((n) => n.id);
+  const visible: CanvasNode[] = useMemo(
+    () =>
+      mode === 'list'
+        ? rows.map((r) => r.node)
+        : mode === 'groups'
+          ? sections.filter((s) => !collapsed.has(s.key)).flatMap((s) => s.items)
+          : level,
+    [mode, rows, sections, collapsed, level],
+  );
+  const ids = useMemo(() => visible.map((n) => n.id), [visible]);
+  const badges = useMemo(
+    () => new Map(visible.map((n) => [n.id, pendingLabel(nodes, rootPath, n)])),
+    [visible, nodes, rootPath],
+  );
   const tabStop = focusId && ids.includes(focusId) ? focusId : ids[0];
   const zoom = mode === 'list' ? 1 + (props.zoom - 1) * 0.5 : props.zoom;
 
@@ -290,64 +383,88 @@ export function ListingView(props: Props) {
   }
   // A folder takes what is dropped on it; a file stands for the level it sits in, so dropping
   // on a nested file moves into that folder and dropping on a top-level file moves out to the level.
-  const target = (node: CanvasNode) => {
-    const destination = node.kind === 'folder' ? node.id : node.parentId;
-    return {
-      onDragOver: (e: React.DragEvent) => over(e, destination),
+  const destinationOf = (node: CanvasNode) => (node.kind === 'folder' ? node.id : node.parentId);
+  const onButton = (e: React.MouseEvent) => !!(e.target as HTMLElement).closest('button');
+  const actions = {
+    focus: (node: CanvasNode) => setFocusId(node.id),
+    click: (node: CanvasNode, e: React.MouseEvent) => {
+      if (!onButton(e)) select(node, e);
+    },
+    doubleClick: (node: CanvasNode, e: React.MouseEvent) => {
+      if (onButton(e)) return;
+      node.kind === 'folder' ? props.onEnter(node.id) : props.onOpen(node.id);
+    },
+    contextMenu: (node: CanvasNode, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!selectedSet.has(node.id)) props.onSelect([node.id]);
+      nodeMenu(node, e.clientX, e.clientY);
+    },
+    dragStart: (node: CanvasNode, e: React.DragEvent) => {
+      const base = selectedSet.has(node.id) ? selected : [node.id];
+      if (!selectedSet.has(node.id)) props.onSelect([node.id]);
+      const moving = topLevelSelection(nodes, base);
+      dragging.current = moving;
+      e.dataTransfer.setData(NODES, JSON.stringify(moving));
+      e.dataTransfer.effectAllowed = 'copyMove';
+    },
+    over: (node: CanvasNode, e: React.DragEvent) => over(e, destinationOf(node)),
+    drop: (node: CanvasNode, e: React.DragEvent) => drop(e, destinationOf(node)),
+    toggle: toggleFolder,
+    inspect: props.onInspect,
+  };
+  const current = useRef({ nodes, actions });
+  current.current = { nodes, actions };
+  const { events, onToggle, onInspect } = useMemo(() => {
+    const on =
+      <E extends React.SyntheticEvent>(run: (node: CanvasNode, e: E) => void) =>
+      (e: E) => {
+        const node = current.current.nodes[(e.currentTarget as HTMLElement).dataset.id!];
+        if (node) run(node, e);
+      };
+    const events: ItemEvents = {
+      onFocus: on((node) => current.current.actions.focus(node)),
+      onClick: on((node, e: React.MouseEvent) => current.current.actions.click(node, e)),
+      onDoubleClick: on((node, e: React.MouseEvent) =>
+        current.current.actions.doubleClick(node, e),
+      ),
+      onContextMenu: on((node, e: React.MouseEvent) =>
+        current.current.actions.contextMenu(node, e),
+      ),
+      onDragStart: on((node, e: React.DragEvent) => current.current.actions.dragStart(node, e)),
+      onDragEnd: () => {
+        dragging.current = [];
+        setHover(undefined);
+      },
+      onDragOver: on((node, e: React.DragEvent) => current.current.actions.over(node, e)),
       onDragLeave: (e: React.DragEvent) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node)) setHover(undefined);
       },
-      onDrop: (e: React.DragEvent) => drop(e, destination),
+      onDrop: on((node, e: React.DragEvent) => current.current.actions.drop(node, e)),
     };
-  };
-  function itemProps(node: CanvasNode) {
-    const hit = !!props.filterResult?.matches.has(node.id),
-      inside = props.filterResult?.inside.get(node.id) ?? 0,
-      dim = !!props.filterResult && !hit && !inside;
     return {
-      role: 'option' as const,
-      'aria-selected': selected.includes(node.id),
-      'aria-label': node.name,
-      'data-testid': 'view-item',
-      'data-id': node.id,
-      'data-name': node.name,
-      tabIndex: tabStop === node.id ? 0 : -1,
-      draggable: true,
-      className: [
-        selected.includes(node.id) ? 'selected' : '',
+      events,
+      onToggle: (id: string) => current.current.actions.toggle(id),
+      onInspect: (id: string) => current.current.actions.inspect(id),
+    };
+  }, []);
+  function itemProps(node: CanvasNode): ItemProps {
+    const hit = !!props.filterResult?.matches.has(node.id),
+      dim = !!props.filterResult && !hit && !props.filterResult.inside.get(node.id);
+    return {
+      node,
+      badge: badges.get(node.id) ?? '',
+      summary: node.kind === 'folder' ? folderSummaries.get(node.id) : undefined,
+      selected: selectedSet.has(node.id),
+      tabStop: tabStop === node.id,
+      state: [
+        selectedSet.has(node.id) ? 'selected' : '',
         hover === node.id ? 'drop-target' : '',
         props.highlighted === node.id ? 'recommended-target' : '',
         dim ? 'dimmed' : '',
         hit ? 'filter-hit' : '',
       ].join(' '),
-      onFocus: () => setFocusId(node.id),
-      onClick: (e: React.MouseEvent) => {
-        if ((e.target as HTMLElement).closest('button')) return;
-        select(node, e);
-      },
-      onDoubleClick: (e: React.MouseEvent) => {
-        if ((e.target as HTMLElement).closest('button')) return;
-        node.kind === 'folder' ? props.onEnter(node.id) : props.onOpen(node.id);
-      },
-      onContextMenu: (e: React.MouseEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!selected.includes(node.id)) props.onSelect([node.id]);
-        nodeMenu(node, e.clientX, e.clientY);
-      },
-      onDragStart: (e: React.DragEvent) => {
-        const base = selected.includes(node.id) ? selected : [node.id];
-        if (!selected.includes(node.id)) props.onSelect([node.id]);
-        const moving = topLevelSelection(nodes, base);
-        dragging.current = moving;
-        e.dataTransfer.setData(NODES, JSON.stringify(moving));
-        e.dataTransfer.effectAllowed = 'copyMove';
-      },
-      onDragEnd: () => {
-        dragging.current = [];
-        setHover(undefined);
-      },
-      ...target(node),
+      events,
     };
   }
   function keyboard(e: React.KeyboardEvent) {
@@ -411,15 +528,7 @@ export function ListingView(props: Props) {
   }
 
   const tile = (node: CanvasNode) => (
-    <Tile
-      key={node.id}
-      node={node}
-      p={itemProps(node)}
-      badge={pendingLabel(nodes, rootPath, node)}
-      summary={folderSummaries.get(node.id)}
-      previews={props.previews}
-      root={scroller}
-    />
+    <Tile key={node.id} {...itemProps(node)} previews={props.previews} root={scroller} />
   );
   function head(key: SortKey) {
     const active = sortKey === key;
@@ -435,15 +544,19 @@ export function ListingView(props: Props) {
       </button>
     );
   }
-  const folderIds = Object.values(nodes)
-    .filter(
-      (n) =>
-        n.kind === 'folder' &&
-        n.id !== parentId &&
-        (parentId === null || isDescendant(nodes, n.id, parentId)),
-    )
-    .slice(0, 200)
-    .map((n) => n.id);
+  const folderIds = useMemo(
+    () =>
+      Object.values(nodes)
+        .filter(
+          (n) =>
+            n.kind === 'folder' &&
+            n.id !== parentId &&
+            (parentId === null || isDescendant(nodes, n.id, parentId)),
+        )
+        .slice(0, 200)
+        .map((n) => n.id),
+    [nodes, parentId],
+  );
   const ModeIcon = VIEW_ICON[mode];
   const empty = !level.length;
   function toggleFolder(id: string) {
@@ -698,66 +811,16 @@ export function ListingView(props: Props) {
               aria-multiselectable="true"
               aria-label="文件列表"
             >
-              {rows.map(({ node, depth, expanded }) => {
-                const p = itemProps(node);
-                const badge = pendingLabel(nodes, rootPath, node);
-                const folder = node.kind === 'folder';
-                return (
-                  <div
-                    key={node.id}
-                    {...p}
-                    className={`list-row ${p.className}`}
-                    data-depth={depth}
-                    style={{ ['--depth' as string]: depth }}
-                  >
-                    <span className="col-name">
-                      {folder ? (
-                        <button
-                          type="button"
-                          className="row-toggle"
-                          aria-label={expanded ? `收起 ${node.name}` : `展开 ${node.name}`}
-                          aria-expanded={expanded}
-                          onClick={() => {
-                            const next = new Set(open);
-                            expanded ? next.delete(node.id) : next.add(node.id);
-                            setOpen(next);
-                          }}
-                        >
-                          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                        </button>
-                      ) : (
-                        <span className="row-toggle spacer" />
-                      )}
-                      <FileIcon name={node.name} folder={folder} open={expanded} size={18} />
-                      <span className="row-name" title={node.name}>
-                        {node.name}
-                      </span>
-                    </span>
-                    <span className="col-type">
-                      {folder ? '文件夹' : fileInfo(node.name).description}
-                    </span>
-                    <span
-                      className="col-size"
-                      title={folder ? folderDescription(folderSummaries.get(node.id)!) : undefined}
-                    >
-                      {folder
-                        ? folderSize(folderSummaries.get(node.id)!)
-                        : formatSize(node.source?.size)}
-                    </span>
-                    <span className="col-date">{formatModified(node.source?.mtimeMs)}</span>
-                    <span className="col-status">
-                      {badge && <span className="pending-badge">{badge}</span>}
-                      <button
-                        className="row-preview"
-                        title={`预览 ${node.name}`}
-                        onClick={() => props.onInspect(node.id)}
-                      >
-                        <Eye size={15} />
-                      </button>
-                    </span>
-                  </div>
-                );
-              })}
+              {rows.map(({ node, depth, expanded }) => (
+                <ListRow
+                  key={node.id}
+                  {...itemProps(node)}
+                  depth={depth}
+                  expanded={expanded}
+                  onToggle={onToggle}
+                  onInspect={onInspect}
+                />
+              ))}
             </div>
           </div>
         )}

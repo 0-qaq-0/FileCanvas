@@ -1,5 +1,5 @@
 import type { NodeMap } from './types';
-import { children, isDescendant } from './workspace';
+import { children } from './workspace';
 export const CARD_WIDTH = 136;
 export const CARD_HEIGHT = 138;
 /** Distance between the left edges of two neighbouring cards in a tidy grid. */
@@ -109,16 +109,23 @@ export function folderAt(
   point: { x: number; y: number },
   moving: string[],
 ): string | null {
+  const carried = new Set(moving);
+  // A folder that is being moved, or sits inside one that is, cannot be the target.
+  const isCarried = (id: string) => {
+    for (let up: string | null = id; up; up = nodes[up]?.parentId ?? null)
+      if (carried.has(up)) return true;
+    return false;
+  };
   return (
     layout
       .filter(
         (r) =>
           nodes[r.id].kind === 'folder' &&
-          !moving.some((id) => isDescendant(nodes, r.id, id)) &&
           point.x >= r.x &&
           point.x <= r.x + r.width &&
           point.y >= r.y &&
-          point.y <= r.y + r.height,
+          point.y <= r.y + r.height &&
+          !isCarried(r.id),
       )
       // The innermost wins; at equal depth an open container is drawn above a folder card.
       .sort((a, b) => b.depth - a.depth || Number(b.expanded) - Number(a.expanded))[0]?.id ?? null

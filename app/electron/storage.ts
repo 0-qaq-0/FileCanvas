@@ -5,6 +5,9 @@ import type { Project, ProjectRecord } from '../src/domain/types';
 import { writeAtomic } from './operation-plan';
 import { noLinks } from './filesystem';
 
+// 5000 items with the longest paths, all of them in file sets too, stay well below this.
+const MAX_PROJECT_BYTES = 48 * 1024 * 1024;
+
 export class ProjectStorage {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(readonly directory: string) {}
@@ -35,7 +38,7 @@ export class ProjectStorage {
     const file = this.filename(id);
     await noLinks(this.directory, file);
     const stat = await fs.stat(file);
-    if (stat.size > 12 * 1024 * 1024) throw new Error('项目文件过大。');
+    if (stat.size > MAX_PROJECT_BYTES) throw new Error('项目文件过大。');
     const project = JSON.parse(await fs.readFile(file, 'utf8')) as Project;
     validateProject(project);
     if (project.id !== id) throw new Error('项目文件标识不匹配。');

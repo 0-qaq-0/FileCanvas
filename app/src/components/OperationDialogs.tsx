@@ -37,7 +37,7 @@ export function RecoveryDialog({
           </>
         )}
         <p>
-          恢复会把本次整理涉及的文件放回原位置。文件被外部编辑、原位置被新文件占用或目录有新内容时，会保留数据并提示处理。请先关闭正在编辑这些文件的应用。
+          恢复会把本次整理涉及的文件放回原位置。整理后修改过的文件会带着最新内容放回，已改名、移走或删除的会跳过并说明；原位置被别的文件占用时会先停下，不会覆盖。请先关闭正在编辑这些文件的应用。
         </p>
         <p>当前支持恢复最近一次整理。更早的任务记录保留用于排查，不提供任意历史回滚。</p>
       </div>
@@ -65,7 +65,13 @@ export function RefreshDialog({
   onClose(): void;
   onAdopt(): void;
 }) {
-  const labels = { new: '新发现', modified: '已修改', missing: '已缺失 · 移出计划' };
+  const labels = {
+    new: '新发现',
+    modified: '已修改',
+    missing: '已缺失 · 移出计划',
+    // Deleted outside while files are still planned to go into it.
+    recreate: '已缺失 · 应用时重建',
+  };
   return (
     <Modal
       wide
@@ -74,11 +80,14 @@ export function RefreshDialog({
       onClose={onClose}
     >
       <div className="refresh-summary">
-        {(['new', 'modified', 'missing'] as const).map((kind) => (
-          <span key={kind}>
-            {labels[kind]}：<strong>{review.changes.filter((c) => c.kind === kind).length}</strong>
-          </span>
-        ))}
+        {(['new', 'modified', 'missing', 'recreate'] as const)
+          .filter((kind) => kind !== 'recreate' || review.changes.some((c) => c.kind === kind))
+          .map((kind) => (
+            <span key={kind}>
+              {labels[kind]}：
+              <strong>{review.changes.filter((c) => c.kind === kind).length}</strong>
+            </span>
+          ))}
       </div>
       <div className="preview-list">
         {!review.changes.length && <p className="quiet-empty">已核对，未发现文件变化。</p>}
@@ -99,7 +108,7 @@ export function RefreshDialog({
         ))}
       </div>
       <footer className="modal-footer">
-        <span>缺失条目及其子项会移出计划，请先核对列表。</span>
+        <span>缺失的条目会移出计划，已安排的其他文件不受影响。</span>
         <button className="button" onClick={onClose}>
           取消，保留原计划
         </button>

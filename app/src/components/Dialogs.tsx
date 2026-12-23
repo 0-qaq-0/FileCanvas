@@ -11,7 +11,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { NodeMap, Preview, ProjectRecord } from '../domain/types';
-import { relativeTarget } from '../domain/workspace';
+import { relativeTarget, withDescendants } from '../domain/workspace';
+import { matchesQuery } from '../domain/filter';
 import { planTrees } from '../domain/plan-report';
 
 export function Modal({
@@ -375,38 +376,74 @@ export function ProjectsDialog({
     </Modal>
   );
 }
+// With only a few folders the whole list is in view and a search box would just be in the way.
+const SEARCH_FROM = 8;
 export function MoveDialog({
   nodes,
+  selected,
   onMove,
   onClose,
 }: {
   nodes: NodeMap;
+  selected: string[];
   onMove(id: string | null): void;
   onClose(): void;
 }) {
+  const [query, setQuery] = useState('');
+  const folders = useMemo(
+    () =>
+      Object.values(nodes)
+        .filter((n) => n.kind === 'folder')
+        .map((n) => ({ id: n.id, path: relativeTarget(nodes, n.id).join(' / ') }))
+        .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true })),
+    [nodes],
+  );
+  // Why a folder is no use as a target. Choosing it anyway still explains itself.
+  const carried = useMemo(() => withDescendants(nodes, selected), [nodes, selected]);
+  const parents = new Set(selected.map((id) => nodes[id]?.parentId ?? null));
+  const hint = (id: string | null) =>
+    id && carried.has(id)
+      ? '正在移动的文件夹'
+      : parents.size === 1 && parents.has(id)
+        ? '当前位置'
+        : '';
+  const shown = query.trim() ? folders.filter((f) => matchesQuery(f.path, query)) : folders;
+  const row = (id: string | null, label: string) => (
+    <button
+      className={`project-item ${hint(id) ? 'is-idle' : ''}`}
+      key={id ?? 'root'}
+      onClick={() => onMove(id)}
+    >
+      <FolderOpen size={20} />
+      <div>
+        <strong>{label}</strong>
+      </div>
+      {hint(id) && (
+        <span className="tag neutral" aria-hidden="true">
+          {hint(id)}
+        </span>
+      )}
+    </button>
+  );
   return (
     <Modal
       title="移动到文件夹"
       subtitle="只改整理计划，应用前不会移动硬盘文件。有同名文件或放进自己时无法移入。"
       onClose={onClose}
     >
+      {folders.length >= SEARCH_FROM && (
+        <input
+          className="move-search"
+          aria-label="查找文件夹"
+          placeholder="输入文件夹名称查找"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      )}
       <div className="move-list">
-        <button className="project-item" onClick={() => onMove(null)}>
-          <FolderOpen size={20} />
-          <div>
-            <strong>画布根目录</strong>
-          </div>
-        </button>
-        {Object.values(nodes)
-          .filter((n) => n.kind === 'folder')
-          .map((n) => (
-            <button className="project-item" key={n.id} onClick={() => onMove(n.id)}>
-              <FolderOpen size={20} />
-              <div>
-                <strong>{relativeTarget(nodes, n.id).join(' / ')}</strong>
-              </div>
-            </button>
-          ))}
+        {!query.trim() && row(null, '画布根目录')}
+        {shown.map((f) => row(f.id, f.path))}
+        {!shown.length && !!query.trim() && <div className="quiet-empty">没有匹配的文件夹</div>}
       </div>
     </Modal>
   );
