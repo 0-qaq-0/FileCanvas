@@ -120,7 +120,7 @@ export interface OperationProgress {
 }
 export interface RefreshReview {
   project: Project;
-  changes: { kind: 'new' | 'modified' | 'missing'; path: string; name: string }[];
+  changes: { kind: 'new' | 'modified' | 'missing' | 'recreate'; path: string; name: string }[];
   skipped: { path: string; name: string; reason: string }[];
 }
 export interface ApiResult<T> {

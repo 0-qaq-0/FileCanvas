@@ -85,6 +85,9 @@ const FOLDER: Fingerprint = { kind: 'folder', identity: '', size: '', modified: 
 const PROBE = /^\.filecanvas-probe-[0-9a-f-]{36}-[ab]$/;
 // How many finished operations stay under history/ for troubleshooting.
 const HISTORY_KEPT = 20;
+// A record of 5000 files with the longest paths takes about 40 MB. One that can be written must
+// also be readable, or an interrupted operation could not be recovered.
+const MAX_RECORD_BYTES = 128 * 1024 * 1024;
 
 function ancestors(root: string, filename: string): string[] {
   const output: string[] = [];
@@ -156,7 +159,7 @@ export class DiskOperations {
     await noLinks(this.directory, filename);
     let raw: any;
     try {
-      if ((await fs.stat(filename)).size > 32 * 1024 * 1024) throw new Error('整理记录过大。');
+      if ((await fs.stat(filename)).size > MAX_RECORD_BYTES) throw new Error('整理记录过大。');
       raw = JSON.parse(await fs.readFile(filename, 'utf8'));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -292,7 +295,7 @@ export class DiskOperations {
       // Every folder's records live here, so one unreadable record must not stop this folder.
       let raw: { root?: unknown; status?: unknown };
       try {
-        if ((await fs.stat(filename)).size > 32 * 1024 * 1024) continue;
+        if ((await fs.stat(filename)).size > MAX_RECORD_BYTES) continue;
         raw = JSON.parse(await fs.readFile(filename, 'utf8'));
       } catch {
         continue;
