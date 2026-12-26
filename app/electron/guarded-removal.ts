@@ -11,6 +11,7 @@ export interface RemovalIdentity {
 
 export interface GuardedRemoval {
   ready(root: string, expectedRoot?: string): Promise<void>;
+  checkDirectory(root: string, directory: string, expectedRoot?: string): Promise<void>;
   remove(root: string, source: string, survivor: string, expected: RemovalIdentity): Promise<void>;
   close(): void;
 }
@@ -20,6 +21,9 @@ const failed = () => new Error('安全文件操作组件不可用或未确认结
 
 export const unavailableRemoval: GuardedRemoval = {
   async ready() {
+    throw failed();
+  },
+  async checkDirectory() {
     throw failed();
   },
   async remove() {
@@ -131,14 +135,15 @@ export class WindowsGuardedRemoval implements GuardedRemoval {
     }
   }
 
+  async checkDirectory(root: string, directory: string, expectedRoot?: string) {
+    await this.ready(root, expectedRoot);
+    await this.send(['CHECK', encode(directory)]);
+  }
+
   async remove(root: string, source: string, survivor: string, expected: RemovalIdentity) {
     await this.ready(root, expected.rootIdentity);
-    const worker = this.worker;
-    if (!worker) throw failed();
-    const id = String(this.sequence++);
-    const request = [
-      id,
-      ...[
+    await this.send(
+      [
         source,
         survivor,
         expected.identity,
@@ -146,7 +151,14 @@ export class WindowsGuardedRemoval implements GuardedRemoval {
         expected.modified ?? '',
         expected.sha256,
       ].map(encode),
-    ].join('\t');
+    );
+  }
+
+  private async send(fieldsToSend: string[]) {
+    const worker = this.worker;
+    if (!worker) throw failed();
+    const id = String(this.sequence++);
+    const request = [id, ...fieldsToSend].join('\t');
     const fields = (await this.response(worker, request)).split('\t');
     if (fields[0] !== id) {
       this.stop();

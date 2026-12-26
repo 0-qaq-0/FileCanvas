@@ -268,6 +268,18 @@ describe.skipIf(process.platform !== 'win32')(
       expect(await fs.readFile(path.join(old, 'renamed.txt'), 'utf8')).toBe(content);
       await expect(fs.stat(original)).rejects.toMatchObject({ code: 'ENOENT' });
     }, 10000);
+    it('preflights existing and missing destination ancestors, refusing a junction or file as directory', async () => {
+      const existing = path.join(root, 'existing');
+      const linked = path.join(root, 'linked');
+      await fs.mkdir(existing);
+      await fs.symlink(existing, linked, 'junction');
+      await helper.checkDirectory(root, existing);
+      await helper.checkDirectory(root, path.join(existing, 'not-yet-created', 'nested'));
+      await expect(helper.checkDirectory(root, path.join(linked, 'missing'))).rejects.toThrow();
+      await expect(helper.checkDirectory(root, source)).rejects.toThrow();
+      expect(await fs.readFile(source, 'utf8')).toBe(content);
+      expect(await fs.readFile(survivor, 'utf8')).toBe(content);
+    });
     it('fails closed if the helper cannot start', async () => {
       const missing = new WindowsGuardedRemoval(path.join(build, 'missing.exe'));
       try {

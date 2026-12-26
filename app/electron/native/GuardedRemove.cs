@@ -58,11 +58,18 @@ public static class GuardedRemove {
             return h;
         } catch {h.Dispose();throw;}
     }
-    static void LockParents(string file,Dictionary<string,SafeFileHandle> held,uint share=ShareRead) {
+    static void LockParents(string file,Dictionary<string,SafeFileHandle> held,uint share=ShareRead,bool allowMissing=false) {
         string p=Path.GetDirectoryName(file);
         var todo=new List<string>();
         while(p!=null && !held.ContainsKey(p)){todo.Add(p);p=Path.GetDirectoryName(p);}
-        for(int i=todo.Count-1;i>=0;i--)held.Add(todo[i],Open(todo[i],Read,true,share));
+        for(int i=todo.Count-1;i>=0;i--) {
+            try { held.Add(todo[i],Open(todo[i],Read,true,share)); }
+            catch (Win32Exception e) {
+                // A planned destination may not exist yet; all existing ancestors must pass.
+                if(allowMissing && (e.NativeErrorCode==2 || e.NativeErrorCode==3))return;
+                throw;
+            }
+        }
     }
     static string Identity(Info i) {return i.Volume.ToString(CultureInfo.InvariantCulture)+":"+Combine(i.IdHi,i.IdLo).ToString(CultureInfo.InvariantCulture);}
     static void AssertExpected(Info i,string id,string size,string modified) {
@@ -75,6 +82,22 @@ public static class GuardedRemove {
             if(ns.ToString(CultureInfo.InvariantCulture)!=modified)throw new IOException("file modified");
         }
     }
+    static void AssertAuthorized(Dictionary<string,SafeFileHandle> dirs,Dictionary<string,SafeFileHandle> authorized) {
+        foreach(var saved in authorized) {
+            SafeFileHandle held;
+            if(!dirs.TryGetValue(saved.Key,out held) || Identity(Get(held))!=Identity(Get(saved.Value)))
+                throw new IOException("authorized ancestor identity changed");
+        }
+    }
+    static void CheckDirectory(string root,string dir,Dictionary<string,SafeFileHandle> authorized) {
+        dir=Canonical(dir);
+        if(!String.Equals(root.TrimEnd('\\'),dir.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))Within(root,dir);
+        var dirs=new Dictionary<string,SafeFileHandle>(StringComparer.OrdinalIgnoreCase);
+        try {
+            LockParents(Path.Combine(dir,"verification-placeholder"),dirs,ShareRead,true);
+            AssertAuthorized(dirs,authorized);
+        }finally{foreach(var entry in dirs)entry.Value.Dispose();}
+    }
     static void Remove(string root,string source,string survivor,string id,string size,string modified,string hash,Dictionary<string,SafeFileHandle> authorized) {
         root=Canonical(root);source=Canonical(source);survivor=Canonical(survivor);
         Within(root,source);Within(root,survivor);
@@ -84,7 +107,7 @@ public static class GuardedRemove {
         var dirs=new Dictionary<string,SafeFileHandle>(StringComparer.OrdinalIgnoreCase);
         try {
             LockParents(source,dirs); LockParents(survivor,dirs);
-            foreach(var saved in authorized) { SafeFileHandle held; if(!dirs.TryGetValue(saved.Key,out held) || Identity(Get(held))!=Identity(Get(saved.Value))) throw new IOException("authorized ancestor identity changed"); }
+            AssertAuthorized(dirs,authorized);
             using(var keep=Open(survivor,Read,false)) {
                 AssertExpected(Get(keep),id,size,modified);
                 using(var remove=Open(source,Delete|ReadAttr,false)) {
@@ -127,9 +150,10 @@ public static class GuardedRemove {
             while((line=Console.ReadLine())!=null) {
                 if(line.Length>262144)throw new IOException("oversized request");
                 string[] fields=line.Split('\t');
-                if(fields.Length!=7 || fields[0]!=sequence.ToString(CultureInfo.InvariantCulture))throw new IOException("out-of-order request");
+                if((fields.Length!=7 && !(fields.Length==3 && fields[1]=="CHECK")) || fields[0]!=sequence.ToString(CultureInfo.InvariantCulture))throw new IOException("out-of-order request");
                 try {
-                    Remove(root,Decode(fields[1]),Decode(fields[2]),Decode(fields[3]),Decode(fields[4]),Decode(fields[5]),Decode(fields[6]),authorized);
+                    if(fields.Length==3)CheckDirectory(root,Decode(fields[2]),authorized);
+                    else Remove(root,Decode(fields[1]),Decode(fields[2]),Decode(fields[3]),Decode(fields[4]),Decode(fields[5]),Decode(fields[6]),authorized);
                     Console.WriteLine(fields[0]+"\tOK");
                 }catch(Exception e){
                     var native=e as Win32Exception;

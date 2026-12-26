@@ -7,6 +7,7 @@ export class DiskOperations extends ProductionDiskOperations {
   constructor(directory: string, progress?: (p: OperationProgress) => void) {
     super(directory, progress, {
       async ready() {},
+      async checkDirectory() {},
       async remove(_root, source) {
         await fs.unlink(source);
       },
