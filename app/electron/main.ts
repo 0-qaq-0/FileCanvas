@@ -41,6 +41,7 @@ import {
   writeGroupZip,
 } from './group-archive';
 import { DiskOperations } from './disk-operations';
+import { WindowsGuardedRemoval } from './guarded-removal';
 import { createFlowDemo } from './flow-demo';
 import { prepareRefresh } from './refresh';
 import { reopenSaved } from './reopen';
@@ -202,10 +203,17 @@ app.whenReady().then(async () => {
       if (!['ENOENT', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
     }
   }
-  disk = new DiskOperations(path.join(app.getPath('userData'), 'operations'), (progress) => {
-    if (mainWindow && !mainWindow.isDestroyed())
-      mainWindow.webContents.send('fc:operation-progress', progress);
-  });
+  const helper = app.isPackaged
+    ? path.join(process.resourcesPath, 'native', 'guarded-removal.exe')
+    : path.join(app.getAppPath(), 'dist', 'native', 'guarded-removal.exe');
+  disk = new DiskOperations(
+    path.join(app.getPath('userData'), 'operations'),
+    (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.webContents.send('fc:operation-progress', progress);
+    },
+    new WindowsGuardedRemoval(helper),
+  );
   if (devUrl && !e2e && !(await storage.list()).length)
     await storage.save(await createFlowDemo(app.getPath('userData')));
   ai = new AiService(app.getPath('userData'), {
@@ -740,4 +748,5 @@ let closing = false;
 let closePending = false;
 let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let rendererReady = false;
+app.on('will-quit', () => disk?.dispose());
 app.on('window-all-closed', () => app.quit());

@@ -30,8 +30,13 @@ async function realDirectory(dir) {
 await realDirectory(path.dirname(output));
 if (option === '--checksums-only') await realDirectory(output);
 else {
-  // Exclusive creation keeps electron-builder away from existing files.
+  // Reserve fresh output before doing anything else; never write into an existing one.
   await fs.mkdir(output);
+  if (process.platform !== 'win32')
+    throw new Error('Windows-native helper requires a Windows build machine.');
+  const helper = await fs.lstat(path.join(root, 'dist/native/guarded-removal.exe'));
+  if (!helper.isFile() || helper.size === 0)
+    throw new Error('Missing Windows-native safety helper.');
   const result = spawnSync(
     process.execPath,
     [

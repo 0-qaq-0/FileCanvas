@@ -11,7 +11,7 @@ import {
   listDirectory,
   readableError,
 } from '../../app/electron/filesystem';
-import { DiskOperations } from '../../app/electron/disk-operations';
+import { DiskOperations } from './support/test-disk-operations';
 import { ProjectStorage } from '../../app/electron/storage';
 import { prepareRefresh } from '../../app/electron/refresh';
 import { reopenSaved } from '../../app/electron/reopen';

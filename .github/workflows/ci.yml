@@ -35,6 +35,8 @@ jobs:
       # test:simple builds first, then drives the real Electron window.
       - name: Build and desktop check
         run: npm run test:simple
+      - name: Native guarded removal UI check
+        run: node tests/e2e/guarded-removal.e2e.mjs
       - name: Keep the desktop check's screenshots when it fails
         if: failure()
         uses: actions/upload-artifact@v4

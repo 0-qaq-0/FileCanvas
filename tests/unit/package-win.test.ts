@@ -29,6 +29,12 @@ describe('Windows packaging targets', () => {
     expect(packageJson.scripts['package:portable']).toBeUndefined();
     expect(packageJson.scripts['package:dir']).toBeUndefined();
     expect(packageJson.build.portable.artifactName).toBe(packageJson.build.win.artifactName);
+    expect(packageJson.build.files).toContain('!dist/native/**/*');
+    expect(packageJson.build.extraResources).toContainEqual({
+      from: 'dist/native',
+      to: 'native',
+      filter: ['guarded-removal.exe'],
+    });
   });
 
   it('writes SHA256 hashes for both explicitly named artifacts', async () => {

@@ -70,7 +70,8 @@
       "dist/**/*",
       "app/assets/icon.ico",
       "LICENSE",
-      "package.json"
+      "package.json",
+      "!dist/native/**/*"
     ],
     "asar": true,
     "win": {
@@ -88,6 +89,15 @@
     },
     "portable": {
       "artifactName": "FileCanvas-${version}-Windows-${arch}.${ext}"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "dist/native",
+        "to": "native",
+        "filter": [
+          "guarded-removal.exe"
+        ]
+      }
+    ]
   }
 }

@@ -22,7 +22,7 @@ import {
   validateAuthorized,
 } from '../../app/electron/filesystem';
 import { ProjectStorage } from '../../app/electron/storage';
-import { DiskOperations } from '../../app/electron/disk-operations';
+import { DiskOperations } from './support/test-disk-operations';
 import {
   availableGroupFiles,
   copyGroupFiles,

@@ -11,7 +11,7 @@ import {
   undo,
 } from '../../app/src/domain/workspace';
 import { createProject, importPaths, generatePreview } from '../../app/electron/filesystem';
-import { DiskOperations } from '../../app/electron/disk-operations';
+import { DiskOperations } from './support/test-disk-operations';
 import { applyFileAdvice } from '../../app/src/domain/file-advice';
 import type { FileAdvice } from '../../app/src/domain/types';
 let base: string, root: string, disk: DiskOperations;
