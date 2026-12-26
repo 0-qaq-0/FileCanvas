@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
-import { constants, createWriteStream } from 'node:fs';
+import { constants } from 'node:fs';
 import type { ReadStream } from 'node:fs';
 import path from 'node:path';
-import type { PassThrough } from 'node:stream';
+import { Writable, type PassThrough } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ZipFile } from 'yazl';
 import { MAX_NODES, uniqueGroupFiles } from '../src/domain/workspace';
@@ -153,10 +153,34 @@ export async function writeGroupZip(root: string, files: string[], destination: 
   let output: Promise<void> | undefined;
   try {
     temporaryHandle = await fs.open(temporary, 'wx');
-    output = pipeline(
-      stream,
-      createWriteStream(temporary, { fd: temporaryHandle.fd, autoClose: false }),
-    );
+    // Only the FileHandle owner closes the descriptor. A failed pipeline
+    // may destroy the writable, but must not close a descriptor behind us.
+    const archiveHandle = temporaryHandle;
+    let pendingWrite: Promise<void> = Promise.resolve();
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        pendingWrite = (async () => {
+          let offset = 0;
+          while (offset < chunk.length) {
+            const { bytesWritten } = await archiveHandle.write(
+              chunk,
+              offset,
+              chunk.length - offset,
+            );
+            if (!bytesWritten) throw new Error('ZIP write made no progress');
+            offset += bytesWritten;
+          }
+        })();
+        void pendingWrite.then(() => callback(), callback);
+      },
+      destroy(error, callback) {
+        void pendingWrite.then(
+          () => callback(error),
+          (writeError) => callback(error ?? writeError),
+        );
+      },
+    });
+    output = pipeline(stream, sink);
 
     const names = archiveNames(entries);
     entries.forEach((entry, index) => {
@@ -207,7 +231,10 @@ export async function writeGroupZip(root: string, files: string[], destination: 
     // Publish the complete file in one no-replace operation. Never expose a partial ZIP.
     try {
       if (!(await ownsTemporary())) throw new Error('暂存文件发生变化，已保留相关文件，请重试。');
+      const expected = await temporaryHandle.stat({ bigint: true });
       await fs.link(temporary, target);
+      if (!(await sameObject(target, expected.dev, expected.ino)))
+        throw new Error('ZIP publication identity changed; preserving all unknown entries.');
     } catch (error) {
       if (
         ['EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EPERM'].includes(
@@ -230,8 +257,14 @@ export async function writeGroupZip(root: string, files: string[], destination: 
     try {
       // If our exclusive open failed (or the name now refers elsewhere), retain it.
       if (await ownsTemporary()) await fs.unlink(temporary).catch(() => {});
+    } catch (error) {
+      console.warn('ZIP staging cleanup skipped:', readableError(error));
     } finally {
-      await temporaryHandle?.close();
+      await temporaryHandle
+        ?.close()
+        .catch((error) =>
+          console.warn('ZIP staging handle cleanup skipped:', readableError(error)),
+        );
       if (await ownsStage()) await fs.rmdir(staging).catch(() => {});
     }
   }

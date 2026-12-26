@@ -26,6 +26,8 @@ describe('Windows packaging targets', () => {
   it('keeps the portable EXE and adds a directory ZIP', () => {
     expect(packageJson.build.win.target).toEqual(['portable', 'zip']);
     expect(packageJson.build.nsis).toBeUndefined();
+    expect(packageJson.scripts['package:portable']).toBeUndefined();
+    expect(packageJson.scripts['package:dir']).toBeUndefined();
     expect(packageJson.build.portable.artifactName).toBe(packageJson.build.win.artifactName);
   });
 

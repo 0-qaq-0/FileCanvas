@@ -31,3 +31,9 @@
 5. 跑 npm test、npm run test:sets、npm run build、node tests/smoke/smoke-package.mjs --demo 和 tests/smoke/smoke-portable.ps1；打包输出目录非默认时，设置 FILECANVAS_RELEASE_DIR 指向实际测试构建目录。
 
 在 Linux 中通过的单元/构建测试无法替代 Windows 上的运行时验证；只有在真实 Windows 中确认测试结果后才能宣布启动性能表现。
+
+## 安全验证边界
+
+移动和撤销仍以 Node.js 路径 API 处理文件；检查文件身份和删除路径之间可能发生外部程序并发改动。恢复点复查减少风险，但尚未实现 Windows 按持有句柄绑定身份的删除和恢复点锁定；该项须在正式发布前独立修复、验收。
+
+ZIP 生成失败保留原始错误；若发布后发现目标身份与持有的暂存对象不符，则报错并保留无法确认归属的目标，不会把它当作成功导出的 ZIP，也不自动删除未知文件。

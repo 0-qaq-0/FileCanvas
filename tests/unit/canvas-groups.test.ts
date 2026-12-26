@@ -286,6 +286,57 @@ describe('文件集', () => {
       spy.mockRestore();
     }
   });
+  it('reports an interrupted source read rather than a secondary descriptor close error', async () => {
+    const input = path.join(root, 'source.bin');
+    await fs.writeFile(input, Buffer.alloc(256 * 1024, 1));
+    const open = fs.open.bind(fs);
+    const injected = vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]) === input && args[1] === 'r') {
+        const stream = handle.createReadStream.bind(handle);
+        handle.createReadStream = (...options) => {
+          const source = stream(...options);
+          source.once('data', () => source.destroy(new Error('synthetic input interrupted')));
+          return source;
+        };
+      }
+      return handle;
+    });
+    try {
+      await expect(writeGroupZip(root, [input], path.join(base, 'output.zip'))).rejects.toThrow(
+        'synthetic input interrupted',
+      );
+      expect(await fs.readdir(base)).toEqual([path.basename(root)]);
+      expect((await fs.stat(input)).size).toBe(256 * 1024);
+    } finally {
+      injected.mockRestore();
+    }
+  });
+
+  it('rejects a publication that links an unexpected staging object and retains both entries', async () => {
+    const input = path.join(root, 'source.txt');
+    const output = path.join(base, 'output.zip');
+    await fs.writeFile(input, 'source');
+    const link = fs.link.bind(fs);
+    let stage = '';
+    const spy = vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+      stage = String(from);
+      await fs.rename(stage, stage + '.original');
+      await fs.writeFile(stage, 'unexpected fixture');
+      await link(stage, to);
+    });
+    try {
+      await expect(writeGroupZip(root, [input], output)).rejects.toThrow(
+        'publication identity changed',
+      );
+      expect(await fs.readFile(stage, 'utf8')).toBe('unexpected fixture');
+      expect(await fs.readFile(output, 'utf8')).toBe('unexpected fixture');
+      expect(await fs.readFile(input, 'utf8')).toBe('source');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('handles overlapping deep selections without recursion or repeated canvas scans', async () => {
     const file = path.join(root, 'sample.txt');
     await fs.writeFile(file, 'data');
