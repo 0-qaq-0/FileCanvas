@@ -1,0 +1,35 @@
+name: Build Windows packages (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Use a long temporary path
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - run: npm ci
+      - run: npm test
+      - run: npm run package:win
+      - name: Keep unsigned Windows packages and SHA256 checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: FileCanvas-Windows-x64
+          path: |
+            release/FileCanvas-*-Windows-x64.exe
+            release/FileCanvas-*-Windows-x64.zip
+            release/SHA256SUMS-*.txt
+          if-no-files-found: error

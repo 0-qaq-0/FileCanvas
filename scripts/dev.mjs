@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'vite';
 import { build } from 'esbuild';
 import electron from 'electron';
+import { buildWindowsHelper } from './build-win-helper.mjs';
+await buildWindowsHelper();
 await build({
   entryPoints: ['app/electron/main.ts', 'app/electron/preload.ts'],
   outdir: 'dist/electron',

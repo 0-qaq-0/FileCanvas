@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createProject, importPaths, generatePreview } from '../../app/electron/filesystem';
-import { DiskOperations } from '../../app/electron/disk-operations';
+import { DiskOperations } from './support/test-disk-operations';
 import { inventory, inventoryDigest, hashFile } from '../../app/electron/operation-plan';
 import { workspace, importEntries, moveNodes, renameNode } from '../../app/src/domain/workspace';
 import type { Workspace } from '../../app/src/domain/types';

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createProject, importPaths } from '../../app/electron/filesystem';
-import { DiskOperations } from '../../app/electron/disk-operations';
+import { DiskOperations } from './support/test-disk-operations';
 import { hashStats, inventory, inventoryDigest } from '../../app/electron/operation-plan';
 import { workspace, importEntries, moveNodes, renameNode } from '../../app/src/domain/workspace';
 import type { Workspace } from '../../app/src/domain/types';
@@ -166,7 +166,85 @@ it('refuses to confirm a plan on a volume without hard links, leaving nothing be
   expect(retry.planId).toBeTruthy();
 });
 
-it('probes only once per folder and sweeps leftovers from an interrupted probe', async () => {
+it('rechecks identity when a busy project file changes before a retry', async () => {
+  const project = planned();
+  const preview = await disk.preview(root, project);
+  expect(preview.issues).toBe(0);
+  const originalUnlink = fs.unlink.bind(fs);
+  let retained = '';
+  const spy = vi.spyOn(fs, 'unlink').mockImplementation(async (filename) => {
+    if (!retained && String(filename).endsWith('方案.md')) {
+      retained = String(filename);
+      await fs.rename(retained, retained + '.saved');
+      await fs.writeFile(retained, 'new contents');
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await originalUnlink(filename);
+  });
+  try {
+    await expect(disk.apply(root, project, preview.planId)).rejects.toThrow();
+    expect(await fs.readFile(retained, 'utf8')).toBe('new contents');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('stops an unlink retry when its recovery link has disappeared', async () => {
+  const project = planned();
+  const preview = await disk.preview(root, project);
+  expect(preview.issues).toBe(0);
+  const originalLink = fs.link.bind(fs);
+  const originalUnlink = fs.unlink.bind(fs);
+  let recovery = '';
+  const source = path.join(root, '待整理', '方案.md');
+  vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+    await originalLink(from, to);
+    if (String(from) === source && String(to).includes('.filecanvas-operation-'))
+      recovery = String(to);
+  });
+  let interrupted = false;
+  vi.spyOn(fs, 'unlink').mockImplementation(async (filename) => {
+    if (!interrupted && String(filename) === source && recovery) {
+      interrupted = true;
+      await originalUnlink(recovery); // Simulate another program removing a synthetic recovery link.
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await originalUnlink(filename);
+  });
+  await expect(disk.apply(root, project, preview.planId)).rejects.toThrow();
+  expect(interrupted).toBe(true);
+  expect(await fs.readFile(source, 'utf8')).toBe('方案正文，UTF-8');
+});
+
+it('retains the recovery link if the final file disappears during cleanup retry', async () => {
+  const project = planned();
+  const preview = await disk.preview(root, project);
+  expect(preview.issues).toBe(0);
+  const originalLink = fs.link.bind(fs);
+  const originalUnlink = fs.unlink.bind(fs);
+  const source = path.join(root, '待整理', '方案.md');
+  const destination = path.join(root, '交付', '方案.md');
+  let recovery = '';
+  vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+    await originalLink(from, to);
+    if (String(from) === source && String(to).includes('.filecanvas-operation-'))
+      recovery = String(to);
+  });
+  let interrupted = false;
+  vi.spyOn(fs, 'unlink').mockImplementation(async (filename) => {
+    if (!interrupted && recovery && String(filename) === recovery) {
+      interrupted = true;
+      await originalUnlink(destination); // Synthetic fixture simulates external deletion.
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await originalUnlink(filename);
+  });
+  await expect(disk.apply(root, project, preview.planId)).rejects.toThrow();
+  expect(interrupted).toBe(true);
+  expect(await fs.readFile(source, 'utf8')).toBe('方案正文，UTF-8');
+});
+
+it('probes only once per folder and preserves unowned names regardless of age', async () => {
   const project = planned();
   const original = fs.link.bind(fs);
   const spy = vi.spyOn(fs, 'link').mockImplementation((source, target) => original(source, target));
@@ -180,7 +258,7 @@ it('probes only once per folder and sweeps leftovers from an interrupted probe',
   const old = new Date(Date.now() - 5 * 60_000);
   await fs.utimes(stale, old, old);
   await new DiskOperations(directory).reconcile(project);
-  await expect(fs.stat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(stale, 'utf8')).toBe('x');
   expect((await fs.stat(fresh)).isFile()).toBe(true);
 });
 

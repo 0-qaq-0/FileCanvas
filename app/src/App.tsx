@@ -56,6 +56,7 @@ import {
   editCanvasGroups,
   groupMembership,
   uniqueGroupFiles,
+  selectedFiles,
   validateName,
   importEntries,
   moveNodes,
@@ -739,20 +740,6 @@ export default function App() {
     setGroupEdit(id);
     setDialog('canvas-group');
   }
-  // Files of the selection; a folder brings the files inside it that are on the canvas.
-  function selectedFiles(nodes: NodeMap, ids: string[]) {
-    const all = Object.values(nodes);
-    return uniqueGroupFiles(
-      ids.flatMap((id) => {
-        const node = nodes[id];
-        if (!node) return [];
-        if (node.kind === 'file') return node.source ? [node.source.path] : [];
-        return all
-          .filter((item) => item.kind === 'file' && item.source && isDescendant(nodes, item.id, id))
-          .map((item) => item.source!.path);
-      }),
-    );
-  }
   function addToCanvasGroup(groupId: string, ids: string[], paths: string[]) {
     const addFiles = (state: Workspace, files: string[]) => {
       if (!files.length) throw new Error('这里没有可加入的文件。文件夹里的文件要先出现在画布上。');
@@ -808,7 +795,12 @@ export default function App() {
     );
   }
   const skippedNote = (missing: string[]) =>
-    missing.length ? `，跳过了 ${missing.length} 个找不到的文件` : '';
+    missing.length
+      ? `，跳过了 ${missing.length} 个找不到的文件：${missing
+          .slice(0, 3)
+          .map((file) => file.split(/[\\/]/).pop())
+          .join('、')}${missing.length > 3 ? '等' : ''}`
+      : '';
   function exportCanvasGroup(id: string) {
     void run(async () => {
       const project = current.current!.project;
@@ -816,6 +808,14 @@ export default function App() {
       const result = unwrap(await window.fileCanvas.exportGroup(project, id));
       if (result) notify(`压缩包已保存到 ${result.path}${skippedNote(result.missing)}。`);
     }, '正在打包文件集…');
+  }
+  function exportSelection(ids: string[]) {
+    void run(async () => {
+      const project = current.current!.project;
+      const result = unwrap(await window.fileCanvas.exportSelection(project, ids));
+      if (result)
+        notify(`压缩包已保存到 ${result.path}${skippedNote(result.missing)}。原文件留在原处。`);
+    }, '正在打包所选文件…');
   }
   function copyCanvasGroup(id: string) {
     void run(async () => {
@@ -1107,6 +1107,13 @@ export default function App() {
       disabled: !files.length,
       group: !sets.length,
       onClick: openCanvasGroup,
+    });
+    items.push({
+      label: '打包所选为 ZIP…',
+      hint: '只打包画布上的原文件，不移动、不修改文件集',
+      icon: <Download size={14} />,
+      disabled: !files.length,
+      onClick: () => exportSelection(many ? selected : [id]),
     });
     items.push({
       label: '移出画布',

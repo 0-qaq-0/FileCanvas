@@ -54,6 +54,7 @@ const api: FileCanvasApi = {
   savePreferences: (preferences) => ipcRenderer.invoke('fc:prefs-save', preferences),
   groupFiles: (files) => ipcRenderer.invoke('fc:group-files', files),
   exportGroup: (project, id) => ipcRenderer.invoke('fc:export-group', project, id),
+  exportSelection: (project, ids) => ipcRenderer.invoke('fc:export-selection', project, ids),
   copyGroup: (project, id) => ipcRenderer.invoke('fc:copy-group', project, id),
   missingGroupFiles: (files) => ipcRenderer.invoke('fc:missing-group-files', files),
   exportPlan: (project) => ipcRenderer.invoke('fc:export-plan', project),

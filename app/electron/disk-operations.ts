@@ -22,6 +22,7 @@ import {
   writeAtomic,
 } from './operation-plan';
 import type { Fingerprint, Inventory } from './operation-plan';
+import { unavailableRemoval, type GuardedRemoval } from './guarded-removal';
 import { remapCanvasGroups } from '../src/domain/workspace';
 import type {
   CanvasGroup,
@@ -46,6 +47,8 @@ interface Journal {
   version: 2;
   id: string;
   root: string;
+  // New records bind the authorized directory itself, not just individual paths.
+  rootIdentity?: string;
   projectId: string;
   status:
     | 'prepared'
@@ -66,10 +69,16 @@ interface Journal {
   staging: string;
   createdAt: string;
   error?: string;
+  recoveryNotes?: Array<{
+    source: string;
+    state: 'present' | 'restored' | 'blocked';
+    reason?: string;
+  }>;
 }
 interface Prepared {
   id: string;
   projectDigest: string;
+  rootIdentity: string;
   // Fingerprints of only the paths this plan reads or writes, not of the whole root.
   scope: string[];
   baseline: Inventory;
@@ -79,7 +88,6 @@ const recoverable = ['prepared', 'applying', 'restoring', 'needs-attention'];
 const byDepth = (a: string, b: string) => a.split(path.sep).length - b.split(path.sep).length;
 const lower = (p: string) => p.toLowerCase();
 const FOLDER: Fingerprint = { kind: 'folder', identity: '', size: '', modified: '' };
-const PROBE = /^\.filecanvas-probe-[0-9a-f-]{36}-[ab]$/;
 // How many finished operations stay under history/ for troubleshooting.
 const HISTORY_KEPT = 20;
 
@@ -135,7 +143,11 @@ export class DiskOperations {
   constructor(
     private directory: string,
     private progress: (p: OperationProgress) => void = () => {},
+    private removal: GuardedRemoval = unavailableRemoval,
   ) {}
+  dispose() {
+    this.removal.close();
+  }
   isBusy() {
     return this.running;
   }
@@ -172,6 +184,11 @@ export class DiskOperations {
     if (raw.version !== 2)
       throw new Error('整理记录来自不支持的版本，请保留文件并使用对应版本恢复。');
     validateAuthorized(raw.planned, root);
+    if (
+      raw.rootIdentity !== undefined &&
+      (typeof raw.rootIdentity !== 'string' || !/^\d+:\d+$/.test(raw.rootIdentity))
+    )
+      throw new Error('授权根目录恢复记录无效。');
     if (
       !/^[a-zA-Z0-9-]{1,100}$/.test(raw.id) ||
       raw.staging !== path.join(root, `.filecanvas-operation-${raw.id}`)
@@ -346,36 +363,41 @@ export class DiskOperations {
       await this.save(j);
     }
   }
-  // A process exit between creating and removing a link-detection file leaves
-  // it behind; clear such leftovers (older than a minute) the next time the
-  // folder is opened or probed.
-  private async sweepProbes(root: string) {
-    for (const name of await fs.readdir(root)) {
-      if (!PROBE.test(name)) continue;
-      const filename = path.join(root, name);
-      const stat = await statOrNull(filename);
-      if (stat?.isFile() && Date.now() - Number(stat.mtimeMs) > 60_000)
-        await fs.unlink(filename).catch(() => {});
-    }
-  }
   // Every move is built from hard links, so a folder on a volume without them
   // (exFAT/FAT32 sticks, some network drives) must be refused before the user
   // spends time on a plan that could not be applied.
   async linkSupport(root: string): Promise<string | null> {
     if (this.linkVerified.has(lower(root))) return null;
     await noLinks(root, root);
-    await this.sweepProbes(root).catch(() => {});
+    try {
+      await this.removal.ready(root);
+    } catch (error) {
+      return 'Windows 安全移动组件不可用：' + readableError(error);
+    } finally {
+      this.removal.close();
+    }
     const id = randomUUID();
-    const a = path.join(root, `.filecanvas-probe-${id}-a`);
-    const b = path.join(root, `.filecanvas-probe-${id}-b`);
+    const probeDir = path.join(root, '.filecanvas-probe-' + id);
+    const a = path.join(probeDir, 'a');
+    const b = path.join(probeDir, 'b');
+    let directoryId: string | undefined;
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    let linked = false;
     try {
       try {
-        await fs.writeFile(a, 'FileCanvas link probe', { flag: 'wx' });
+        // An existing entry is never used, even in the unlikely event of a name collision.
+        await fs.mkdir(probeDir, { mode: 0o700 });
+        const st = await fs.lstat(probeDir, { bigint: true });
+        if (!st.isDirectory() || !st.ino) throw new Error('无法识别检测目录。');
+        directoryId = identity(st);
+        handle = await fs.open(a, 'wx');
+        await handle.writeFile('FileCanvas link probe');
       } catch (e) {
         return `无法在所选目录创建检测文件，请确认有写入权限：${readableError(e)}`;
       }
       try {
         await fs.link(a, b);
+        linked = true;
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code ?? '未知';
         return `所选目录所在的磁盘不支持硬链接（常见于 exFAT、FAT32 的 U 盘或部分网络盘，错误 ${code}），当前版本无法安全应用整理。可先导出整理方案，再手动整理。`;
@@ -383,16 +405,62 @@ export class DiskOperations {
       this.linkVerified.add(lower(root));
       return null;
     } finally {
-      await fs.unlink(a).catch(() => {});
-      await fs.unlink(b).catch(() => {});
+      // Never delete an entry we did not create. Retain names with unknown identity.
+      const ownedDirectory = async () => {
+        const dir = await statOrNull(probeDir);
+        return dir?.isDirectory() && identity(dir) === directoryId;
+      };
+      if (handle) {
+        try {
+          const own = await handle.stat({ bigint: true });
+          for (const name of linked ? [b, a] : [a]) {
+            if (!(await ownedDirectory())) break;
+            const found = await statOrNull(name);
+            if (found?.isFile() && own.ino !== 0n && identity(found) === identity(own))
+              await fs.unlink(name);
+            else if (found) console.warn('Preserved unverified probe:', name);
+          }
+        } catch (error) {
+          console.warn('Probe cleanup skipped:', readableError(error));
+        } finally {
+          await handle.close();
+        }
+      }
+      if (directoryId && (await ownedDirectory())) await fs.rmdir(probeDir).catch(() => {});
     }
   }
   async reconcile(project: Project): Promise<Project> {
-    await this.sweepProbes(project.rootPath).catch(() => {});
     const j = await this.load(project.rootPath, project.id);
     if (j?.committed && !j.acknowledged && !recoverable.includes(j.status))
       return structuredClone(j.committed);
     return project;
+  }
+  private async checkDirectories(
+    root: string,
+    rootIdentity: string | undefined,
+    directories: string[],
+  ) {
+    await this.removal.ready(root, rootIdentity);
+    // Deduplicate only exact paths. Case-sensitive directories are rejected by the native check.
+    for (const directory of new Set(directories)) {
+      try {
+        await this.removal.checkDirectory(root, directory, rootIdentity);
+      } catch (error) {
+        throw new Error('目录安全预检未通过：' + directory + '；' + readableError(error));
+      }
+    }
+  }
+  private planDirectories(
+    files: Array<{ source: string; target: string }>,
+    dirs: Iterable<string>,
+  ) {
+    return [...dirs, ...files.flatMap((m) => [path.dirname(m.source), path.dirname(m.target)])];
+  }
+  private async rootIdentity(root: string) {
+    await noLinks(root, root);
+    const info = await statOrNull(root);
+    if (!info?.isDirectory() || !info.ino) throw new Error('无法确认授权根目录身份。');
+    return identity(info);
   }
   async preview(root: string, project: Project): Promise<Preview> {
     this.prepared = null;
@@ -411,7 +479,28 @@ export class DiskOperations {
       preview.issues = preview.changes.filter((c) => c.issues.length).length;
       return preview;
     }
+    const rootIdentity = await this.rootIdentity(root);
     const { files, removedDirectories, desiredDirs } = planParts(root, project, preview);
+    try {
+      await this.checkDirectories(
+        root,
+        rootIdentity,
+        this.planDirectories(files, [
+          ...removedDirectories,
+          ...preview.changes
+            .filter((c) => c.kind !== 'unchanged' && project.nodes[c.id]?.kind === 'folder')
+            .map((c) => c.target),
+        ]),
+      );
+    } catch (error) {
+      preview.changes
+        .filter((c) => c.kind !== 'unchanged')
+        .forEach((c) => c.issues.push(readableError(error)));
+      preview.issues = preview.changes.filter((c) => c.issues.length).length;
+      return preview;
+    } finally {
+      if (!this.running) this.removal.close();
+    }
     const scope = scopeOf(root, {
       moves: files,
       created: [...desiredDirs],
@@ -430,7 +519,9 @@ export class DiskOperations {
       });
       hashes[c.source] = await hashFile(c.source);
     }
-    this.prepared = { id, projectDigest: digest(project), scope, baseline, hashes };
+    if ((await this.rootIdentity(root)) !== rootIdentity)
+      throw new Error('授权根目录在预览期间发生变化。');
+    this.prepared = { id, projectDigest: digest(project), rootIdentity, scope, baseline, hashes };
     // Travelling system files move too, so they are not counted as left in place.
     const known = new Set([
       ...Object.values(project.nodes)
@@ -440,8 +531,7 @@ export class DiskOperations {
     ]);
     let preserved = 0;
     for (const [directory, names] of listed)
-      for (const name of names)
-        if (!PROBE.test(name) && !known.has(lower(path.join(directory, name)))) preserved++;
+      for (const name of names) if (!known.has(lower(path.join(directory, name)))) preserved++;
     return { ...preview, planId: id, preserved };
   }
   private emit(j: Journal, phase: string, completed: number, total: number) {
@@ -463,6 +553,15 @@ export class DiskOperations {
       (!(deep || m.size === undefined) || (await hashFile(filename)) === m.sha256);
     if (!unchanged) throw new Error(`文件被修改或位置被占用，已停止且不覆盖：${filename}`);
     return true;
+  }
+  private async unlinkVerified(j: Journal, filename: string, m: FileMove, survivor: string) {
+    await retryTransient(async () => {
+      // A busy path may refer to another file by the time the wait ends.
+      if (!(await this.assertFile(j, filename, m))) return;
+      if (!(await this.assertFile(j, survivor, m)))
+        throw new Error('安全副本已消失，停止操作并保留剩余文件：' + filename);
+      await this.removal.remove(j.root, filename, survivor, { ...m, rootIdentity: j.rootIdentity });
+    });
   }
   private async mkdir(j: Journal, directory: string): Promise<void> {
     checkPath(j.root, directory);
@@ -488,18 +587,18 @@ export class DiskOperations {
         const available = source ? m.source : target ? m.target : null;
         if (!available) throw new Error(`无法恢复：文件已消失：${m.source}`);
         await fs.link(available, m.stage);
-        await this.assertFile(j, m.stage, m);
+        if (!(await this.assertFile(j, m.stage, m))) throw new Error('安全副本未建立。');
       }
     }
   }
   private async evacuate(j: Journal) {
     for (const [i, m] of j.moves.entries()) {
-      await this.assertFile(j, m.stage, m);
+      if (!(await this.assertFile(j, m.stage, m))) throw new Error('安全副本已消失，停止操作。');
       const seen = new Set<string>();
       for (const filename of [m.source, m.target]) {
         if (seen.has(filename.toLowerCase())) continue;
         seen.add(filename.toLowerCase());
-        if (await this.assertFile(j, filename, m)) await retryTransient(() => fs.unlink(filename));
+        await this.unlinkVerified(j, filename, m, m.stage);
       }
       this.emit(j, '调整文件位置', i + 1, j.moves.length);
     }
@@ -526,9 +625,10 @@ export class DiskOperations {
     for (const [i, m] of j.moves.entries()) {
       const destination = restore ? m.source : m.target;
       await this.mkdir(j, path.dirname(destination));
-      await this.assertFile(j, m.stage, m);
+      if (!(await this.assertFile(j, m.stage, m))) throw new Error('安全副本已消失，停止操作。');
       await fs.link(m.stage, destination);
-      await this.assertFile(j, destination, m);
+      if (!(await this.assertFile(j, destination, m)))
+        throw new Error('目标文件已消失，停止操作。');
       this.emit(j, restore ? '恢复原位置' : '写入最终位置', i + 1, j.moves.length);
     }
   }
@@ -617,28 +717,102 @@ export class DiskOperations {
       this.emit(j, '核对真实目录与内容', i + 1, j.moves.length);
     }
   }
-  private async cleanup(j: Journal) {
+  private async cleanup(j: Journal, restore: boolean) {
     for (const m of j.moves) {
-      if (await this.assertFile(j, m.stage, m)) await retryTransient(() => fs.unlink(m.stage));
+      await this.unlinkVerified(j, m.stage, m, restore ? m.source : m.target);
     }
     await this.removeEmpty(j, [j.staging]);
   }
+  // If the normal batch restoration is blocked, make each independently safe old
+  // path reachable again. Never remove a stage/target link or overwrite an occupied
+  // source in this conservative path. Keep the complete journal for another attempt.
+  private async restoreAvailableSources(j: Journal) {
+    const notes: NonNullable<Journal['recoveryNotes']> = [];
+    for (const m of j.moves) {
+      try {
+        await this.removal.ready(j.root, j.rootIdentity);
+        if (j.rootIdentity && (await this.rootIdentity(j.root)) !== j.rootIdentity)
+          throw new Error('授权根目录身份已变化。');
+        if (await this.assertFile(j, m.source, m, true)) {
+          notes.push({ source: m.source, state: 'present' });
+          continue;
+        }
+        let available: string | undefined;
+        for (const candidate of new Set([m.stage, m.target])) {
+          try {
+            if (await this.assertFile(j, candidate, m, true)) {
+              available = candidate;
+              break;
+            }
+          } catch {
+            /* An unknown candidate is retained; another valid link may remain. */
+          }
+        }
+        if (!available) throw new Error('没有可确认内容的恢复链接。');
+        await this.checkDirectories(j.root, j.rootIdentity, [
+          path.dirname(m.source),
+          path.dirname(available),
+        ]);
+        await this.mkdir(j, path.dirname(m.source));
+        if (!(await this.assertFile(j, available, m, true))) throw new Error('恢复链接已消失。');
+        const created = !(await this.assertFile(j, m.source, m));
+        if (created) {
+          await fs.link(available, m.source); // No replacement; existing entry is preserved.
+        }
+        if (!(await this.assertFile(j, m.source, m, true))) throw new Error('原位置恢复未核验。');
+        notes.push({ source: m.source, state: created ? 'restored' : 'present' });
+      } catch (error) {
+        notes.push({ source: m.source, state: 'blocked', reason: readableError(error) });
+      }
+    }
+    j.recoveryNotes = notes;
+    const reachable = notes.filter((n) => n.state !== 'blocked').length;
+    const restored = notes.filter((n) => n.state === 'restored').length;
+    return (
+      '已确认原位置文件 ' +
+      reachable +
+      '/' +
+      j.moves.length +
+      ' 项，其中补回 ' +
+      restored +
+      ' 项；未清理其他恢复链接，完整记录已保留。'
+    );
+  }
   private async restore(j: Journal, status: 'undone' | 'rolled-back') {
-    // Preserve later changes to unrelated files. Only this operation's paths
-    // and empty directories belong to recovery, not the whole historical tree.
-    const retained = await this.retainedDirectories(j);
+    await this.removal.ready(j.root, j.rootIdentity);
+    if (j.rootIdentity && (await this.rootIdentity(j.root)) !== j.rootIdentity)
+      throw new Error('授权根目录身份已变化。');
     j.status = 'restoring';
     j.acknowledged = false;
     await this.save(j);
-    if (!(await this.matches(j, true, retained))) await this.place(j, true);
-    await this.verify(j, true, retained);
-    j.committed = await rebase(j.before, true);
-    await this.cleanup(j);
-    j.status = status;
-    j.error = undefined;
-    await this.save(j);
-    return j.committed;
+    try {
+      // Preserve later changes to unrelated files. Only this operation's paths
+      // and empty directories belong to recovery, not the whole historical tree.
+      const retained = await this.retainedDirectories(j);
+      await this.checkDirectories(
+        j.root,
+        j.rootIdentity,
+        this.planDirectories(j.moves, [
+          ...j.createdDirectories,
+          ...this.restoreDirectories(j),
+          j.staging,
+        ]),
+      );
+      if (!(await this.matches(j, true, retained))) await this.place(j, true);
+      await this.verify(j, true, retained);
+      j.committed = await rebase(j.before, true);
+      await this.cleanup(j, true);
+      j.status = status;
+      j.error = undefined;
+      j.recoveryNotes = undefined;
+      await this.save(j);
+      return j.committed;
+    } catch (error) {
+      const partial = await this.restoreAvailableSources(j);
+      throw new Error(readableError(error) + '；' + partial);
+    }
   }
+
   async apply(
     root: string,
     project: Project,
@@ -649,6 +823,7 @@ export class DiskOperations {
     let j: Journal | null = null;
     try {
       validateAuthorized(project, root);
+      await this.removal.ready(root);
       if (await this.pending(root)) throw new Error('上次整理未完成，请先恢复上次文件操作。');
       if (!planId) {
         const p = await this.preview(root, project);
@@ -663,6 +838,9 @@ export class DiskOperations {
         prepared.projectDigest !== digest(project)
       )
         throw new Error('整理计划已变化或过期，请重新预览后确认。');
+      if ((await this.rootIdentity(root)) !== prepared.rootIdentity)
+        throw new Error('授权根目录在预览后发生变化。');
+      await this.removal.ready(root, prepared.rootIdentity);
       // Only the plan's own paths must be unchanged since the preview. Unrelated
       // files (downloads in progress, Office lock files) may appear or change.
       // Content is re-read once, in the final verification.
@@ -681,6 +859,16 @@ export class DiskOperations {
         staging = path.join(root, `.filecanvas-operation-${id}`);
       if (await statOrNull(staging)) throw new Error('恢复区已存在，请重新预览。');
       const { files, removedDirectories, desiredDirs } = planParts(root, project, preview);
+      await this.checkDirectories(
+        root,
+        prepared.rootIdentity,
+        this.planDirectories(files, [
+          ...removedDirectories,
+          ...preview.changes
+            .filter((c) => c.kind !== 'unchanged' && project.nodes[c.id]?.kind === 'folder')
+            .map((c) => c.target),
+        ]),
+      );
       // A system file that appeared after the preview was never fingerprinted or hashed.
       if (files.some((c) => !prepared.baseline[c.source] || !prepared.hashes[c.source]))
         throw new Error('文件在预览后发生变化，请刷新核对并重新预览。');
@@ -691,6 +879,7 @@ export class DiskOperations {
         version: 2,
         id,
         root,
+        rootIdentity: prepared.rootIdentity,
         projectId: project.id,
         before: await originalProject(project),
         planned: structuredClone(project),
@@ -719,7 +908,7 @@ export class DiskOperations {
       await this.place(j, false);
       await this.verify(j, false);
       j.committed = await rebase(project);
-      await this.cleanup(j);
+      await this.cleanup(j, false);
       j.status = 'applied';
       await this.save(j);
       return {
@@ -741,6 +930,7 @@ export class DiskOperations {
       }
       throw e;
     } finally {
+      this.removal.close();
       this.running = false;
     }
   }
@@ -751,6 +941,7 @@ export class DiskOperations {
       const j = await this.load(root, projectId);
       if (!j || !(j.status === 'applied' || recoverable.includes(j.status)))
         throw new Error('没有可恢复的磁盘整理记录。');
+      await this.removal.ready(root, j.rootIdentity);
       if (j.status === 'applied' && groups) {
         const previousPaths = new Map(j.moves.map(({ target, source }) => [lower(target), source]));
         j.before.canvasGroups = remapCanvasGroups(groups, previousPaths);
@@ -764,6 +955,7 @@ export class DiskOperations {
         throw new Error(`恢复未完成，已保留记录和文件。${j.error} 排除原因后可再次恢复。`);
       }
     } finally {
+      this.removal.close();
       this.running = false;
     }
   }

@@ -80,6 +80,29 @@ try {
   await expect(page.locator('.apply-entry')).not.toHaveClass(/primary/);
   pass('没有待应用的修改时，“预览并应用”不是醒目的主按钮');
 
+  // Direct selection can export without creating a persistent set or changing the move plan.
+  const selectionZip = path.join(exports, '所选.zip');
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+  }, selectionZip);
+  await card('封面.png').click();
+  await card('说明.md').click({ modifiers: ['Control'] });
+  await card('说明.md').click({ button: 'right' });
+  await fileMenu().getByRole('menuitem', { name: '打包所选为 ZIP…', exact: true }).click();
+  await expect(toast).toContainText('压缩包已保存到');
+  expect(unzipNames(await fs.readFile(selectionZip))).toEqual({
+    '封面.png': '封面',
+    '说明.md': '# 说明',
+  });
+  await expect(page.locator('.statusbar')).toContainText('0 项待变更');
+  for (const [name, contents] of Object.entries(fixtures))
+    expect(await fs.readFile(path.join(root, name), 'utf8')).toBe(contents);
+  await clearToast();
+  // A click on an already-selected card intentionally preserves a multi-selection for drag.
+  await page.keyboard.press('Escape');
+  await card('封面.png').click();
+  pass('直接选中文件打包 ZIP，无需创建文件集，原件不动');
+
   // A set is created from the file menu, apart from the moves, and its dialog says what it is.
   await card('封面.png').click({ button: 'right' });
   const menuText = await fileMenu().innerText();
