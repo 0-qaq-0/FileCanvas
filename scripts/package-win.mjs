@@ -1,4 +1,4 @@
-// Build three Windows x64 distribution targets without publishing. Keep names stable.
+// Build two Windows x64 distribution targets without publishing. Keep names stable.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -19,7 +19,7 @@ if (
 }
 const output = path.resolve(root, directory ?? 'release');
 const prefix = `FileCanvas-${pkg.version}-Windows-x64`;
-const artifacts = [`${prefix}.exe`, `${prefix}-Setup.exe`, `${prefix}.zip`];
+const artifacts = [`${prefix}.exe`, `${prefix}.zip`];
 async function realDirectory(dir) {
   const parent = path.dirname(dir);
   if (parent !== dir) await realDirectory(parent);

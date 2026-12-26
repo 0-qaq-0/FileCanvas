@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 const packageJson = JSON.parse(await fs.readFile('package.json', 'utf8'));
 const version = packageJson.version;
 const prefix = `FileCanvas-${version}-Windows-x64`;
-const artifacts = [`${prefix}.exe`, `${prefix}-Setup.exe`, `${prefix}.zip`];
+const artifacts = [`${prefix}.exe`, `${prefix}.zip`];
 let temp: string;
 beforeEach(async () => {
   temp = await fs.mkdtemp(path.join(os.tmpdir(), 'filecanvas-package-check-'));
@@ -23,19 +23,13 @@ const run = () =>
   });
 
 describe('Windows packaging targets', () => {
-  it('keeps the portable EXE and adds a directory ZIP and an optional-path assisted installer', () => {
-    expect(packageJson.build.win.target).toEqual(['portable', 'nsis', 'zip']);
-    expect(packageJson.build.nsis).toMatchObject({
-      oneClick: false,
-      perMachine: false,
-      allowToChangeInstallationDirectory: true,
-      deleteAppDataOnUninstall: false,
-    });
+  it('keeps the portable EXE and adds a directory ZIP', () => {
+    expect(packageJson.build.win.target).toEqual(['portable', 'zip']);
+    expect(packageJson.build.nsis).toBeUndefined();
     expect(packageJson.build.portable.artifactName).toBe(packageJson.build.win.artifactName);
-    expect(packageJson.build.nsis.artifactName).toContain('-Setup.');
   });
 
-  it('writes SHA256 hashes for all three explicitly named artifacts', async () => {
+  it('writes SHA256 hashes for both explicitly named artifacts', async () => {
     for (const name of artifacts) await fs.writeFile(path.join(temp, name), name);
     const result = run();
     expect(result.status, result.stderr).toBe(0);
@@ -63,7 +57,7 @@ describe('Windows packaging targets', () => {
       { encoding: 'utf8' },
     );
     expect(result.status).not.toBe(0);
-    expect(await fs.readdir(real)).toHaveLength(3);
+    expect(await fs.readdir(real)).toHaveLength(artifacts.length);
   });
 
   it('refuses a checksum-only run with a missing artifact and leaves no manifest', async () => {

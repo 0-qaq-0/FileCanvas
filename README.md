@@ -45,18 +45,17 @@ npm.cmd run format:check # 格式检查
 npm.cmd test             # 单元检查
 npm.cmd run test:desktop # 构建后依次运行全部桌面检查
 npm.cmd run preview:simple # 构建并打开独立示例体验窗口
-npm.cmd run package:win  # 生成 Windows x64 单文件 EXE、目录 ZIP、安装包（输出到 release）
+npm.cmd run package:win  # 生成 Windows x64 单文件 EXE、目录 ZIP（输出到 release）
 ```
 
 ### Windows 分发（下一版构建）
 
-当前已发布版本仍以 Releases 为准。从本次源码构建会产生三种可选发行包，均无需 Node.js：
+当前已发布版本仍以 Releases 为准。从本次源码构建会产生两种可选发行包，均无需 Node.js：
 
 - **推荐日常使用：目录 ZIP。** 把整个 ZIP 解压一次到所选目录（例如 D 盘），以后直接运行目录里的 FileCanvas.exe，不要只复制 EXE。避免单文件启动器每次解包；程序数据仍使用当前用户的 %APPDATA%\FileCanvas，所以并非把所有数据都存进程序目录。
-- **安装包（Setup.exe）。** 默认可选当前用户安装，也可选择安装位置。程序安装后直接运行，无需每次解包。现有项目和配置沿用相同用户数据路径，默认卸载不删除该目录，也不会移动用户原文件；正式发布前仍需 Windows 安装、升级及卸载实测。
 - **单文件免安装 EXE。** 延续原版兼容性，适合临时试用。NSIS 启动器会先展开应用到临时目录；退出后清理。这不代表每台电脑都发生 600 MB 写入，实际启动 I/O 与耗时需测量。
 
-三种包用同一版本号，构建脚本生成 SHA256SUMS-版本.txt。构建必须使用全新的输出目录，已有目录不会被覆盖。可用 npm run package:win -- --out-dir release-trial 建独立输出；旧式单文件可运行 npm run package:portable。这些命令不发布远端。导出文件集或所选文件为 ZIP 时，请选择支持硬链接的目标卷（如 NTFS）；不支持时会提示另选目录，不会留下半个 ZIP。详见 [Windows 打包与验收](docs/Windows打包与文件集导出验收.md)。
+两种包用同一版本号，构建脚本生成 SHA256SUMS-版本.txt。构建必须使用全新的输出目录，已有目录不会被覆盖。可用 npm run package:win -- --out-dir release-trial 建独立输出；旧式单文件可运行 npm run package:portable。这些命令不发布远端。导出文件集或所选文件为 ZIP 时，请选择支持硬链接的目标卷（如 NTFS）；不支持时会提示另选目录，不会留下半个 ZIP。详见 [Windows 打包与验收](docs/Windows打包与文件集导出验收.md)。
 
 **直接打包所选：** 选中画布上的文件（或已展开、已导入文件的目录），右键或点“操作” → **打包所选为 ZIP…**；不必先建立文件集。同一文件多次选择只收录一次，原路径和原内容不变；文件夹只包含已上画布的文件，缺失文件会被报告并跳过，同名文件自动区分。
 

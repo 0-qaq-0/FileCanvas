@@ -189,6 +189,61 @@ it('rechecks identity when a busy project file changes before a retry', async ()
   }
 });
 
+it('stops an unlink retry when its recovery link has disappeared', async () => {
+  const project = planned();
+  const preview = await disk.preview(root, project);
+  expect(preview.issues).toBe(0);
+  const originalLink = fs.link.bind(fs);
+  const originalUnlink = fs.unlink.bind(fs);
+  let recovery = '';
+  const source = path.join(root, '待整理', '方案.md');
+  vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+    await originalLink(from, to);
+    if (String(from) === source && String(to).includes('.filecanvas-operation-'))
+      recovery = String(to);
+  });
+  let interrupted = false;
+  vi.spyOn(fs, 'unlink').mockImplementation(async (filename) => {
+    if (!interrupted && String(filename) === source && recovery) {
+      interrupted = true;
+      await originalUnlink(recovery); // Simulate another program removing a synthetic recovery link.
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await originalUnlink(filename);
+  });
+  await expect(disk.apply(root, project, preview.planId)).rejects.toThrow();
+  expect(interrupted).toBe(true);
+  expect(await fs.readFile(source, 'utf8')).toBe('方案正文，UTF-8');
+});
+
+it('retains the recovery link if the final file disappears during cleanup retry', async () => {
+  const project = planned();
+  const preview = await disk.preview(root, project);
+  expect(preview.issues).toBe(0);
+  const originalLink = fs.link.bind(fs);
+  const originalUnlink = fs.unlink.bind(fs);
+  const source = path.join(root, '待整理', '方案.md');
+  const destination = path.join(root, '交付', '方案.md');
+  let recovery = '';
+  vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+    await originalLink(from, to);
+    if (String(from) === source && String(to).includes('.filecanvas-operation-'))
+      recovery = String(to);
+  });
+  let interrupted = false;
+  vi.spyOn(fs, 'unlink').mockImplementation(async (filename) => {
+    if (!interrupted && recovery && String(filename) === recovery) {
+      interrupted = true;
+      await originalUnlink(destination); // Synthetic fixture simulates external deletion.
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await originalUnlink(filename);
+  });
+  await expect(disk.apply(root, project, preview.planId)).rejects.toThrow();
+  expect(interrupted).toBe(true);
+  expect(await fs.readFile(source, 'utf8')).toBe('方案正文，UTF-8');
+});
+
 it('probes only once per folder and preserves unowned names regardless of age', async () => {
   const project = planned();
   const original = fs.link.bind(fs);

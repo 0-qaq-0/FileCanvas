@@ -30,7 +30,6 @@ jobs:
           name: FileCanvas-Windows-x64
           path: |
             release/FileCanvas-*-Windows-x64.exe
-            release/FileCanvas-*-Windows-x64-Setup.exe
             release/FileCanvas-*-Windows-x64.zip
             release/SHA256SUMS-*.txt
           if-no-files-found: error

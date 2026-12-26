@@ -78,7 +78,6 @@
     "win": {
       "target": [
         "portable",
-        "nsis",
         "zip"
       ],
       "icon": "app/assets/icon.ico",
@@ -91,13 +90,6 @@
     },
     "portable": {
       "artifactName": "FileCanvas-${version}-Windows-${arch}.${ext}"
-    },
-    "nsis": {
-      "artifactName": "FileCanvas-${version}-Windows-${arch}-Setup.${ext}",
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "deleteAppDataOnUninstall": false
     }
   }
 }

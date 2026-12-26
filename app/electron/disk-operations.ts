@@ -479,10 +479,13 @@ export class DiskOperations {
     if (!unchanged) throw new Error(`文件被修改或位置被占用，已停止且不覆盖：${filename}`);
     return true;
   }
-  private async unlinkVerified(j: Journal, filename: string, m: FileMove) {
+  private async unlinkVerified(j: Journal, filename: string, m: FileMove, survivor: string) {
     await retryTransient(async () => {
       // A busy path may refer to another file by the time the wait ends.
-      if (await this.assertFile(j, filename, m)) await fs.unlink(filename);
+      if (!(await this.assertFile(j, filename, m))) return;
+      if (!(await this.assertFile(j, survivor, m)))
+        throw new Error('安全副本已消失，停止操作并保留剩余文件：' + filename);
+      await fs.unlink(filename);
     });
   }
   private async mkdir(j: Journal, directory: string): Promise<void> {
@@ -509,18 +512,18 @@ export class DiskOperations {
         const available = source ? m.source : target ? m.target : null;
         if (!available) throw new Error(`无法恢复：文件已消失：${m.source}`);
         await fs.link(available, m.stage);
-        await this.assertFile(j, m.stage, m);
+        if (!(await this.assertFile(j, m.stage, m))) throw new Error('安全副本未建立。');
       }
     }
   }
   private async evacuate(j: Journal) {
     for (const [i, m] of j.moves.entries()) {
-      await this.assertFile(j, m.stage, m);
+      if (!(await this.assertFile(j, m.stage, m))) throw new Error('安全副本已消失，停止操作。');
       const seen = new Set<string>();
       for (const filename of [m.source, m.target]) {
         if (seen.has(filename.toLowerCase())) continue;
         seen.add(filename.toLowerCase());
-        await this.unlinkVerified(j, filename, m);
+        await this.unlinkVerified(j, filename, m, m.stage);
       }
       this.emit(j, '调整文件位置', i + 1, j.moves.length);
     }
@@ -547,9 +550,10 @@ export class DiskOperations {
     for (const [i, m] of j.moves.entries()) {
       const destination = restore ? m.source : m.target;
       await this.mkdir(j, path.dirname(destination));
-      await this.assertFile(j, m.stage, m);
+      if (!(await this.assertFile(j, m.stage, m))) throw new Error('安全副本已消失，停止操作。');
       await fs.link(m.stage, destination);
-      await this.assertFile(j, destination, m);
+      if (!(await this.assertFile(j, destination, m)))
+        throw new Error('目标文件已消失，停止操作。');
       this.emit(j, restore ? '恢复原位置' : '写入最终位置', i + 1, j.moves.length);
     }
   }
@@ -638,9 +642,9 @@ export class DiskOperations {
       this.emit(j, '核对真实目录与内容', i + 1, j.moves.length);
     }
   }
-  private async cleanup(j: Journal) {
+  private async cleanup(j: Journal, restore: boolean) {
     for (const m of j.moves) {
-      await this.unlinkVerified(j, m.stage, m);
+      await this.unlinkVerified(j, m.stage, m, restore ? m.source : m.target);
     }
     await this.removeEmpty(j, [j.staging]);
   }
@@ -654,7 +658,7 @@ export class DiskOperations {
     if (!(await this.matches(j, true, retained))) await this.place(j, true);
     await this.verify(j, true, retained);
     j.committed = await rebase(j.before, true);
-    await this.cleanup(j);
+    await this.cleanup(j, true);
     j.status = status;
     j.error = undefined;
     await this.save(j);
@@ -740,7 +744,7 @@ export class DiskOperations {
       await this.place(j, false);
       await this.verify(j, false);
       j.committed = await rebase(project);
-      await this.cleanup(j);
+      await this.cleanup(j, false);
       j.status = 'applied';
       await this.save(j);
       return {
