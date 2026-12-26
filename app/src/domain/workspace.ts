@@ -57,8 +57,6 @@ export function validateNodes(nodes: NodeMap): void {
       throw new Error('布局坐标无效。');
     if (node.parentId && nodes[node.parentId]?.kind !== 'folder')
       throw new Error('父文件夹不存在。');
-    if (isDescendant(nodes, node.parentId, id))
-      throw new Error('不能把文件夹放入自己或自己的子文件夹。');
     const key = `${node.parentId ?? ''}\0${node.name.toLowerCase()}`;
     if (siblings.has(key))
       throw new Error(`同一文件夹内已存在“${node.name}”（Windows 不区分大小写）。`);
@@ -77,6 +75,19 @@ export function validateNodes(nodes: NodeMap): void {
       if (sources.has(sourceKey)) throw new Error('同一原始文件不能重复加入。');
       sources.add(sourceKey);
     } else if (node.kind !== 'folder') throw new Error('文件必须关联一个真实源文件。');
+  }
+  // Validate every parent chain once, including when export runs on the main thread.
+  const settled = new Set<string>();
+  for (const start of Object.keys(nodes)) {
+    if (settled.has(start)) continue;
+    const trace = new Set<string>();
+    let id: string | null = start;
+    while (id !== null && !settled.has(id)) {
+      if (trace.has(id)) throw new Error('不能把文件夹放入自己或自己的子文件夹。');
+      trace.add(id);
+      id = nodes[id]?.parentId ?? null;
+    }
+    for (const visited of trace) settled.add(visited);
   }
 }
 export function validateProject(project: Project): void {
@@ -175,6 +186,39 @@ export function uniqueGroupFiles(files: string[]): string[] {
     seen.add(key);
     return true;
   });
+}
+
+// Files of the selection; a folder brings the files inside it that are on the canvas.
+export function selectedFiles(nodes: NodeMap, ids: string[]) {
+  // Cache the earliest selected ancestor, retaining both selection and file order.
+  const first = new Map<string, number>();
+  ids.forEach((id, i) => {
+    if (!first.has(id)) first.set(id, i);
+  });
+  const rank = new Map<string, number>();
+  const buckets = new Map<number, string[]>();
+  for (const node of Object.values(nodes)) {
+    if (node.kind !== 'file' || !node.source) continue;
+    const chain = new Set<string>();
+    let id: string | null = node.id;
+    while (id !== null && !rank.has(id) && !chain.has(id)) {
+      chain.add(id);
+      id = nodes[id]?.parentId ?? null;
+    }
+    let index = (id === null ? undefined : rank.get(id)) ?? Infinity;
+    for (const key of [...chain].reverse()) {
+      index = Math.min(index, first.get(key) ?? Infinity);
+      rank.set(key, index);
+    }
+    if (Number.isFinite(index)) {
+      const bucket = buckets.get(index) ?? [];
+      bucket.push(node.source.path);
+      buckets.set(index, bucket);
+    }
+  }
+  const result: string[] = [];
+  for (let i = 0; i < ids.length; i++) for (const file of buckets.get(i) ?? []) result.push(file);
+  return uniqueGroupFiles(result);
 }
 
 /** Lower-cased file path → names of the sets that hold it. */

@@ -166,7 +166,30 @@ it('refuses to confirm a plan on a volume without hard links, leaving nothing be
   expect(retry.planId).toBeTruthy();
 });
 
-it('probes only once per folder and sweeps leftovers from an interrupted probe', async () => {
+it('rechecks identity when a busy project file changes before a retry', async () => {
+  const project = planned();
+  const preview = await disk.preview(root, project);
+  expect(preview.issues).toBe(0);
+  const originalUnlink = fs.unlink.bind(fs);
+  let retained = '';
+  const spy = vi.spyOn(fs, 'unlink').mockImplementation(async (filename) => {
+    if (!retained && String(filename).endsWith('方案.md')) {
+      retained = String(filename);
+      await fs.rename(retained, retained + '.saved');
+      await fs.writeFile(retained, 'new contents');
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    await originalUnlink(filename);
+  });
+  try {
+    await expect(disk.apply(root, project, preview.planId)).rejects.toThrow();
+    expect(await fs.readFile(retained, 'utf8')).toBe('new contents');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('probes only once per folder and preserves unowned names regardless of age', async () => {
   const project = planned();
   const original = fs.link.bind(fs);
   const spy = vi.spyOn(fs, 'link').mockImplementation((source, target) => original(source, target));
@@ -180,7 +203,7 @@ it('probes only once per folder and sweeps leftovers from an interrupted probe',
   const old = new Date(Date.now() - 5 * 60_000);
   await fs.utimes(stale, old, old);
   await new DiskOperations(directory).reconcile(project);
-  await expect(fs.stat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(stale, 'utf8')).toBe('x');
   expect((await fs.stat(fresh)).isFile()).toBe(true);
 });
 

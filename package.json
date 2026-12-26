@@ -20,8 +20,8 @@
     "test:desktop": "npm run build && node scripts/run-desktop-tests.mjs",
     "test:e2e": "npm run build && node tests/e2e/electron.e2e.mjs",
     "format": "prettier --write app tests scripts vite.config.ts vitest.config.ts tsconfig.json package.json README.md docs",
-    "package:win": "npm run build && electron-builder --win portable --x64",
-    "package:dir": "npm run build && electron-builder --win --x64 --dir",
+    "package:win": "npm run build && node scripts/package-win.mjs",
+    "package:dir": "npm run build && electron-builder --win --x64 --dir --publish never",
     "test:demo": "npm run build && node tests/e2e/demo.e2e.mjs",
     "test:ai": "npm run build && node tests/e2e/canvas-ai.e2e.mjs",
     "test:expanded": "npm run build && node tests/e2e/expanded-flow.e2e.mjs",
@@ -33,7 +33,8 @@
     "test:maturity": "npm run build && node tests/e2e/maturity.e2e.mjs",
     "test:sets": "npm run build && node tests/e2e/file-sets.e2e.mjs",
     "preview:simple": "npm run build && node scripts/preview-simple-ui.mjs",
-    "source:zip": "node scripts/package-source.mjs"
+    "source:zip": "node scripts/package-source.mjs",
+    "package:portable": "npm run build && electron-builder --win portable --x64 --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -75,7 +76,11 @@
     ],
     "asar": true,
     "win": {
-      "target": "portable",
+      "target": [
+        "portable",
+        "nsis",
+        "zip"
+      ],
       "icon": "app/assets/icon.ico",
       "artifactName": "FileCanvas-${version}-Windows-${arch}.${ext}"
     },
@@ -83,6 +88,16 @@
       "runAsNode": false,
       "onlyLoadAppFromAsar": true,
       "enableNodeOptionsEnvironmentVariable": false
+    },
+    "portable": {
+      "artifactName": "FileCanvas-${version}-Windows-${arch}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "FileCanvas-${version}-Windows-${arch}-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false
     }
   }
 }

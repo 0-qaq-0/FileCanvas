@@ -144,7 +144,9 @@ describe('importing real folders', () => {
     await write(`.filecanvas-operation-${id}/0`);
     await write(`.filecanvas-probe-${id}-a`);
     await write('真实.txt');
-    expect((await listDirectory(root, root)).map((e) => e.name)).toEqual(['真实.txt']);
+    const items = await listDirectory(root, root);
+    expect(items.filter((e) => !e.blocked).map((e) => e.name)).toEqual(['真实.txt']);
+    expect(items.find((e) => e.name.includes('probe-'))?.blocked).toContain('已原样保留');
   });
 });
 

@@ -85,16 +85,17 @@ export function skippedKind(name: string): 'system' | 'office' | 'download' | nu
   return null;
 }
 export function systemOrPartial(name: string): string | null {
+  if (/^\.filecanvas-probe-[0-9a-f-]{36}(?:-[ab])?$/i.test(name))
+    return '无法确认检测文件归属；已原样保留，不参与整理。';
   const kind = skippedKind(name);
   if (kind === 'system') return '系统文件，不参与整理。';
   if (kind === 'office') return 'Office 正在使用的临时文件，不参与整理。';
   if (kind === 'download') return '正在下载的文件，下载完成后再整理。';
   return null;
 }
-// FileCanvas' own working entries: the recovery area of an operation and the hard-link probe.
-// They are never the user's files, so they never show up in a listing or on the canvas.
+// Recovery staging directories are hidden; old probe-shaped names are shown but never claimed.
 export function isInternalEntry(name: string): boolean {
-  return /^\.filecanvas-(operation-[0-9a-f-]{36}|probe-[0-9a-f-]{36}-[ab])$/i.test(name);
+  return /^\.filecanvas-operation-[0-9a-f-]{36}$/i.test(name);
 }
 // Folders nobody organizes file by file. They appear as one card, and their contents, often tens
 // of thousands of files, are not read.

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,10 +11,16 @@ import {
   moveConflict,
   redo,
   renameNode,
+  selectedFiles,
   undo,
   workspace,
 } from '../../app/src/domain/workspace';
-import { createProject, readEntry, validateAuthorized } from '../../app/electron/filesystem';
+import {
+  createProject,
+  fileId,
+  readEntry,
+  validateAuthorized,
+} from '../../app/electron/filesystem';
 import { ProjectStorage } from '../../app/electron/storage';
 import { DiskOperations } from '../../app/electron/disk-operations';
 import {
@@ -168,6 +174,147 @@ describe('文件集', () => {
     expect(await fs.readFile(path.join(result.folder, 'a (2).txt'), 'utf8')).toBe('二');
     expect(await fs.readFile(one, 'utf8')).toBe('一');
     expect(await fs.readdir(path.join(target, '发给老师'))).toEqual([]);
+  });
+
+  it('所选文件夹仅打包画布中的文件，和重复选择的文件去重', async () => {
+    const folder = path.join(root, '子目录');
+    const shown = path.join(folder, '已加入.txt');
+    const hidden = path.join(folder, '未加入.txt');
+    await fs.mkdir(folder);
+    await fs.writeFile(shown, '在画布上');
+    await fs.writeFile(hidden, '不在画布上');
+    const folderEntry = await readEntry(root, folder);
+    const fileEntry = await readEntry(root, shown);
+    const state = importEntries(
+      workspace(createProject(root)),
+      [
+        { entry: folderEntry, parentSourceId: null },
+        { entry: fileEntry, parentSourceId: folderEntry.id },
+      ],
+      null,
+    );
+    const before = JSON.stringify(state.project);
+    const files = selectedFiles(state.project.nodes, [
+      folderEntry.id,
+      fileEntry.id,
+      folderEntry.id,
+    ]);
+    expect(files).toEqual([shown]);
+    const output = path.join(base, '所选.zip');
+    await writeGroupZip(root, files, output);
+    expect(unpackSmallZip(await fs.readFile(output))).toEqual({ '已加入.txt': '在画布上' });
+    expect(await fs.readFile(hidden, 'utf8')).toBe('不在画布上');
+    expect(await fs.readFile(shown, 'utf8')).toBe('在画布上');
+    expect(JSON.stringify(state.project)).toBe(before);
+  });
+
+  it('不打包授权根外路径或目录联接/符号链接，不复制外部文件', async () => {
+    const outsideDir = path.join(base, '根外');
+    const outside = path.join(outsideDir, '外部.txt');
+    const inside = path.join(root, '内部.txt');
+    await fs.mkdir(outsideDir);
+    await fs.writeFile(outside, '不应读取');
+    await fs.writeFile(inside, '允许读取');
+    const alias = path.join(root, '链接');
+    await fs.symlink(outsideDir, alias, 'junction');
+    const linked = path.join(alias, '外部.txt');
+    const output = path.join(base, '安全.zip');
+    const result = await writeGroupZip(root, [inside, outside, linked], output);
+    expect(result.missing).toEqual([outside, linked]);
+    expect(unpackSmallZip(await fs.readFile(output))).toEqual({ '内部.txt': '允许读取' });
+    expect(await fs.readFile(outside, 'utf8')).toBe('不应读取');
+  });
+
+  it('目标为被选原文件时拒绝覆盖，且不留下中间压缩包', async () => {
+    const original = path.join(root, '原件.zip');
+    await fs.writeFile(original, '原始资料');
+    await expect(writeGroupZip(root, [original], original)).rejects.toThrow('同名文件');
+    expect(await fs.readFile(original, 'utf8')).toBe('原始资料');
+    expect(await fs.readdir(root)).toEqual(['原件.zip']);
+  });
+
+  it('发布压缩包失败时清理专用暂存目录并保留原文件', async () => {
+    const original = path.join(root, '资料.txt');
+    const output = path.join(base, '失败.zip');
+    await fs.writeFile(original, '原始资料');
+    const injected = vi
+      .spyOn(fs, 'link')
+      .mockRejectedValueOnce(Object.assign(new Error('故障注入'), { code: 'ENOSPC' }));
+    try {
+      await expect(writeGroupZip(root, [original], output)).rejects.toThrow('故障注入');
+      expect(await fs.readdir(base)).toEqual(['原文件']);
+      expect(await fs.readFile(original, 'utf8')).toBe('原始资料');
+    } finally {
+      injected.mockRestore();
+    }
+  });
+
+  it('keeps an occupied staging name on exclusive-open failure', async () => {
+    const input = path.join(root, 'sample.txt');
+    await fs.writeFile(input, 'input');
+    const mkdtemp = fs.mkdtemp.bind(fs);
+    let occupied = '';
+    const spy = vi.spyOn(fs, 'mkdtemp').mockImplementation(async (prefix) => {
+      const dir = await mkdtemp(String(prefix));
+      occupied = path.join(dir, 'archive.zip');
+      await fs.writeFile(occupied, 'keep');
+      return dir;
+    });
+    try {
+      await expect(writeGroupZip(root, [input], path.join(base, 'output.zip'))).rejects.toThrow();
+      expect(await fs.readFile(occupied, 'utf8')).toBe('keep');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('preserves replacement staging entries when publication fails', async () => {
+    const input = path.join(root, 'sample.txt');
+    await fs.writeFile(input, 'input');
+    let replaced = '';
+    const spy = vi.spyOn(fs, 'link').mockImplementation(async (source) => {
+      replaced = String(source);
+      await fs.rename(replaced, replaced + '.original');
+      await fs.writeFile(replaced, 'replacement');
+      throw new Error('publish stopped');
+    });
+    try {
+      await expect(writeGroupZip(root, [input], path.join(base, 'output.zip'))).rejects.toThrow(
+        'publish stopped',
+      );
+      expect(await fs.readFile(replaced, 'utf8')).toBe('replacement');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it('handles overlapping deep selections without recursion or repeated canvas scans', async () => {
+    const file = path.join(root, 'sample.txt');
+    await fs.writeFile(file, 'data');
+    const project = await projectWithFile(file);
+    const sample = Object.values(project.nodes)[0];
+    const nodes: typeof project.nodes = {};
+    const ids = [];
+    for (let i = 0; i < 2500; i++) {
+      const id = 'd' + i;
+      ids.push(id);
+      nodes[id] = {
+        ...sample,
+        id,
+        kind: 'folder',
+        name: id,
+        source: null,
+        parentId: i ? 'd' + (i - 1) : null,
+      };
+      const key = fileId(file + i);
+      nodes[key] = {
+        ...sample,
+        name: 'file' + i,
+        id: key,
+        parentId: id,
+        source: { ...sample.source!, id: key, path: file + i },
+      };
+    }
+    validateAuthorized({ ...project, nodes }, root);
+    expect(selectedFiles(nodes, ids)).toHaveLength(2500);
   });
 
   it('列出每个文件所在的文件集', () => {

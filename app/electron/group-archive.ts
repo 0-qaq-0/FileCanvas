@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { constants, createReadStream, createWriteStream } from 'node:fs';
+import { constants, createWriteStream } from 'node:fs';
 import type { ReadStream } from 'node:fs';
 import path from 'node:path';
 import type { PassThrough } from 'node:stream';
@@ -132,13 +132,32 @@ export async function writeGroupZip(root: string, files: string[], destination: 
   }
   const staging = await fs.mkdtemp(path.join(directory, '.filecanvas-zip-'));
   const temporary = path.join(staging, 'archive.zip');
+  const stageIdentity = await fs.lstat(staging, { bigint: true });
+  const sameObject = async (name: string, dev: bigint, ino: bigint) => {
+    if (!ino) return false;
+    const found = await fs.lstat(name, { bigint: true }).catch(() => null);
+    return found?.dev === dev && found?.ino === ino && !found.isSymbolicLink();
+  };
+  const ownsStage = () => sameObject(staging, stageIdentity.dev, stageIdentity.ino);
+  let temporaryHandle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  const ownsTemporary = async () => {
+    if (!temporaryHandle || !(await ownsStage())) return false;
+    const info = await temporaryHandle.stat({ bigint: true });
+    return info.isFile() && sameObject(temporary, info.dev, info.ino);
+  };
   const zip = new ZipFile();
   const stream = zip.outputStream as PassThrough;
   let active: ReadStream | undefined;
   const fail = (error: Error) => stream.destroy(error);
   zip.on('error', fail);
-  const output = pipeline(stream, createWriteStream(temporary, { flags: 'wx' }));
+  let output: Promise<void> | undefined;
   try {
+    temporaryHandle = await fs.open(temporary, 'wx');
+    output = pipeline(
+      stream,
+      createWriteStream(temporary, { fd: temporaryHandle.fd, autoClose: false }),
+    );
+
     const names = archiveNames(entries);
     entries.forEach((entry, index) => {
       zip.addReadStreamLazy(
@@ -150,7 +169,31 @@ export async function writeGroupZip(root: string, files: string[], destination: 
             if (stream.destroyed) return;
             if (current.size !== entry.size || current.mtimeMs !== entry.mtimeMs)
               throw new Error(`“${entry.name}”在打包时发生了变化，请重试。`);
-            active = createReadStream(current.path);
+            // Stream the verified open handle, not a later reopen of the path.
+            const handle = await fs.open(current.path, 'r');
+            try {
+              const held = await handle.stat({ bigint: true });
+              const verified = await groupEntry(root, entry.path);
+              const named = await fs.lstat(verified.path, { bigint: true });
+              if (stream.destroyed) {
+                await handle.close();
+                return;
+              }
+              if (
+                !held.isFile() ||
+                !named.isFile() ||
+                !held.ino ||
+                held.dev !== named.dev ||
+                held.ino !== named.ino ||
+                held.size !== BigInt(entry.size) ||
+                verified.mtimeMs !== entry.mtimeMs
+              )
+                throw new Error('打包期间文件发生了变化，请重试。');
+              active = handle.createReadStream();
+            } catch (error) {
+              await handle.close();
+              throw error;
+            }
             active.once('error', (error) =>
               fail(new Error(`“${entry.name}”：${readableError(error)}`)),
             );
@@ -161,16 +204,35 @@ export async function writeGroupZip(root: string, files: string[], destination: 
     });
     zip.end();
     await output;
-    await fs.copyFile(temporary, target, constants.COPYFILE_EXCL);
+    // Publish the complete file in one no-replace operation. Never expose a partial ZIP.
+    try {
+      if (!(await ownsTemporary())) throw new Error('暂存文件发生变化，已保留相关文件，请重试。');
+      await fs.link(temporary, target);
+    } catch (error) {
+      if (
+        ['EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS', 'EPERM'].includes(
+          (error as NodeJS.ErrnoException).code ?? '',
+        )
+      )
+        throw new Error(
+          '无法在目标目录安全发布 ZIP；请选择支持硬链接且可写的目录（如本机 NTFS）。',
+        );
+      throw error;
+    }
     return { path: target, missing };
   } catch (error) {
     stream.destroy();
-    await output.catch(() => {});
+    await output?.catch(() => {});
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(conflict);
     throw error;
   } finally {
     active?.destroy();
-    await fs.unlink(temporary).catch(() => {});
-    await fs.rmdir(staging).catch(() => {});
+    try {
+      // If our exclusive open failed (or the name now refers elsewhere), retain it.
+      if (await ownsTemporary()) await fs.unlink(temporary).catch(() => {});
+    } finally {
+      await temporaryHandle?.close();
+      if (await ownsStage()) await fs.rmdir(staging).catch(() => {});
+    }
   }
 }

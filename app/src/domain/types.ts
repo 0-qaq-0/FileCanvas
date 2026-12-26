@@ -259,6 +259,10 @@ export interface FileCanvasApi {
     project: Project,
     id: string,
   ): Promise<ApiResult<{ path: string; missing: string[] } | null>>;
+  exportSelection(
+    project: Project,
+    ids: string[],
+  ): Promise<ApiResult<{ path: string; missing: string[] } | null>>;
   copyGroup(
     project: Project,
     id: string,

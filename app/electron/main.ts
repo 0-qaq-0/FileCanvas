@@ -22,7 +22,13 @@ import { ProjectStorage } from './storage';
 import { RulesStorage } from './rules-storage';
 import { PreferencesStorage } from './preferences-storage';
 import { createSampleFolder } from './demo-samples';
-import { importEntries, setGridColumns, workspace } from '../src/domain/workspace';
+import {
+  importEntries,
+  MAX_NODES,
+  selectedFiles,
+  setGridColumns,
+  workspace,
+} from '../src/domain/workspace';
 import { markdownPlan } from '../src/domain/plan-report';
 import { comparisonImageName } from '../src/domain/comparison';
 import type { KnownFolder, Project } from '../src/domain/types';
@@ -224,6 +230,7 @@ app.whenReady().then(async () => {
     icon: path.join(__dirname, '../../app/assets/icon.ico'),
     title: devUrl ? 'FileCanvas · 开发体验 · 展开式整理' : 'FileCanvas · 文件画布与 AI 助手',
     webPreferences: {
+      backgroundThrottling: !(e2e && process.env.FILECANVAS_E2E_BACKGROUND === '1'),
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -572,19 +579,38 @@ app.whenReady().then(async () => {
       return copyGroupFiles(projectRoot, group.files, result.filePaths[0], group.name);
     }),
   );
+  async function exportFiles(projectRoot: string, files: string[], name: string) {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: `把“${name}”打包为 ZIP`,
+      defaultPath: `${name}.zip`,
+      filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    const destination = /\.zip$/i.test(result.filePath)
+      ? result.filePath
+      : `${result.filePath}.zip`;
+    return writeGroupZip(projectRoot, files, destination);
+  }
   handle('fc:export-group', (project: Project, id: string) =>
     diskTask(async () => {
       const { projectRoot, group } = authorizedGroup(project, id);
-      const result = await dialog.showSaveDialog(mainWindow, {
-        title: `把“${group.name}”打包为 ZIP`,
-        defaultPath: `${group.name}.zip`,
-        filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
-      });
-      if (result.canceled || !result.filePath) return null;
-      const destination = /\.zip$/i.test(result.filePath)
-        ? result.filePath
-        : `${result.filePath}.zip`;
-      return writeGroupZip(projectRoot, group.files, destination);
+      return exportFiles(projectRoot, group.files, group.name);
+    }),
+  );
+  handle('fc:export-selection', (project: Project, ids: string[]) =>
+    diskTask(async () => {
+      const projectRoot = root();
+      validateAuthorized(project, projectRoot);
+      if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > MAX_NODES ||
+        ids.some((id) => typeof id !== 'string' || !Object.hasOwn(project.nodes, id))
+      )
+        throw new Error('请选择画布上的文件或文件夹。');
+      const files = selectedFiles(project.nodes, ids);
+      if (!files.length) throw new Error('没有可打包的文件。请先把文件夹里的文件加入画布。');
+      return exportFiles(projectRoot, files, 'FileCanvas-所选文件');
     }),
   );
   handle('fc:export-plan', async (project: Project) => {
@@ -693,6 +719,7 @@ app.whenReady().then(async () => {
   try {
     await mainWindow.loadURL(devUrl ?? entryUrl);
     if (!closing && !mainWindow.isDestroyed()) {
+      if (e2e && process.env.FILECANVAS_E2E_BACKGROUND === '1') return;
       if (windowState.maximized) mainWindow.maximize();
       mainWindow.show();
       if (devUrl) {

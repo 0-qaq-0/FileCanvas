@@ -79,7 +79,6 @@ const recoverable = ['prepared', 'applying', 'restoring', 'needs-attention'];
 const byDepth = (a: string, b: string) => a.split(path.sep).length - b.split(path.sep).length;
 const lower = (p: string) => p.toLowerCase();
 const FOLDER: Fingerprint = { kind: 'folder', identity: '', size: '', modified: '' };
-const PROBE = /^\.filecanvas-probe-[0-9a-f-]{36}-[ab]$/;
 // How many finished operations stay under history/ for troubleshooting.
 const HISTORY_KEPT = 20;
 
@@ -346,36 +345,34 @@ export class DiskOperations {
       await this.save(j);
     }
   }
-  // A process exit between creating and removing a link-detection file leaves
-  // it behind; clear such leftovers (older than a minute) the next time the
-  // folder is opened or probed.
-  private async sweepProbes(root: string) {
-    for (const name of await fs.readdir(root)) {
-      if (!PROBE.test(name)) continue;
-      const filename = path.join(root, name);
-      const stat = await statOrNull(filename);
-      if (stat?.isFile() && Date.now() - Number(stat.mtimeMs) > 60_000)
-        await fs.unlink(filename).catch(() => {});
-    }
-  }
   // Every move is built from hard links, so a folder on a volume without them
   // (exFAT/FAT32 sticks, some network drives) must be refused before the user
   // spends time on a plan that could not be applied.
   async linkSupport(root: string): Promise<string | null> {
     if (this.linkVerified.has(lower(root))) return null;
     await noLinks(root, root);
-    await this.sweepProbes(root).catch(() => {});
     const id = randomUUID();
-    const a = path.join(root, `.filecanvas-probe-${id}-a`);
-    const b = path.join(root, `.filecanvas-probe-${id}-b`);
+    const probeDir = path.join(root, '.filecanvas-probe-' + id);
+    const a = path.join(probeDir, 'a');
+    const b = path.join(probeDir, 'b');
+    let directoryId: string | undefined;
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    let linked = false;
     try {
       try {
-        await fs.writeFile(a, 'FileCanvas link probe', { flag: 'wx' });
+        // An existing entry is never used, even in the unlikely event of a name collision.
+        await fs.mkdir(probeDir, { mode: 0o700 });
+        const st = await fs.lstat(probeDir, { bigint: true });
+        if (!st.isDirectory() || !st.ino) throw new Error('无法识别检测目录。');
+        directoryId = identity(st);
+        handle = await fs.open(a, 'wx');
+        await handle.writeFile('FileCanvas link probe');
       } catch (e) {
         return `无法在所选目录创建检测文件，请确认有写入权限：${readableError(e)}`;
       }
       try {
         await fs.link(a, b);
+        linked = true;
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code ?? '未知';
         return `所选目录所在的磁盘不支持硬链接（常见于 exFAT、FAT32 的 U 盘或部分网络盘，错误 ${code}），当前版本无法安全应用整理。可先导出整理方案，再手动整理。`;
@@ -383,12 +380,31 @@ export class DiskOperations {
       this.linkVerified.add(lower(root));
       return null;
     } finally {
-      await fs.unlink(a).catch(() => {});
-      await fs.unlink(b).catch(() => {});
+      // Never delete an entry we did not create. Retain names with unknown identity.
+      const ownedDirectory = async () => {
+        const dir = await statOrNull(probeDir);
+        return dir?.isDirectory() && identity(dir) === directoryId;
+      };
+      if (handle) {
+        try {
+          const own = await handle.stat({ bigint: true });
+          for (const name of linked ? [b, a] : [a]) {
+            if (!(await ownedDirectory())) break;
+            const found = await statOrNull(name);
+            if (found?.isFile() && own.ino !== 0n && identity(found) === identity(own))
+              await fs.unlink(name);
+            else if (found) console.warn('Preserved unverified probe:', name);
+          }
+        } catch (error) {
+          console.warn('Probe cleanup skipped:', readableError(error));
+        } finally {
+          await handle.close();
+        }
+      }
+      if (directoryId && (await ownedDirectory())) await fs.rmdir(probeDir).catch(() => {});
     }
   }
   async reconcile(project: Project): Promise<Project> {
-    await this.sweepProbes(project.rootPath).catch(() => {});
     const j = await this.load(project.rootPath, project.id);
     if (j?.committed && !j.acknowledged && !recoverable.includes(j.status))
       return structuredClone(j.committed);
@@ -440,8 +456,7 @@ export class DiskOperations {
     ]);
     let preserved = 0;
     for (const [directory, names] of listed)
-      for (const name of names)
-        if (!PROBE.test(name) && !known.has(lower(path.join(directory, name)))) preserved++;
+      for (const name of names) if (!known.has(lower(path.join(directory, name)))) preserved++;
     return { ...preview, planId: id, preserved };
   }
   private emit(j: Journal, phase: string, completed: number, total: number) {
@@ -463,6 +478,12 @@ export class DiskOperations {
       (!(deep || m.size === undefined) || (await hashFile(filename)) === m.sha256);
     if (!unchanged) throw new Error(`文件被修改或位置被占用，已停止且不覆盖：${filename}`);
     return true;
+  }
+  private async unlinkVerified(j: Journal, filename: string, m: FileMove) {
+    await retryTransient(async () => {
+      // A busy path may refer to another file by the time the wait ends.
+      if (await this.assertFile(j, filename, m)) await fs.unlink(filename);
+    });
   }
   private async mkdir(j: Journal, directory: string): Promise<void> {
     checkPath(j.root, directory);
@@ -499,7 +520,7 @@ export class DiskOperations {
       for (const filename of [m.source, m.target]) {
         if (seen.has(filename.toLowerCase())) continue;
         seen.add(filename.toLowerCase());
-        if (await this.assertFile(j, filename, m)) await retryTransient(() => fs.unlink(filename));
+        await this.unlinkVerified(j, filename, m);
       }
       this.emit(j, '调整文件位置', i + 1, j.moves.length);
     }
@@ -619,7 +640,7 @@ export class DiskOperations {
   }
   private async cleanup(j: Journal) {
     for (const m of j.moves) {
-      if (await this.assertFile(j, m.stage, m)) await retryTransient(() => fs.unlink(m.stage));
+      await this.unlinkVerified(j, m.stage, m);
     }
     await this.removeEmpty(j, [j.staging]);
   }
